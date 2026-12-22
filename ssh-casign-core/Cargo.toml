@@ -5,9 +5,9 @@ edition = "2021"
 description = "ssh-casign service logic: OIDC, certificate policy, key IDs, audit, HTTP API"
 
 [dependencies]
-axum = { version = "0.7.7", features = ["macros"] }
+axum = { version = "0.8.9", features = ["macros"] }
 base64ct = { version = "1.8.3", features = ["alloc"] }
-axum-extra = { version = "0.9.4", features = ["typed-header"] }
+axum-extra = { version = "0.12.7", features = ["typed-header"] }
 libc = "0.2.191"
 oidc-jwt-validator = "0.2.3"
 rand = "0.8.5"
