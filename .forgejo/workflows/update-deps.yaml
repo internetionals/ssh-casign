@@ -1,0 +1,187 @@
+# Weekly: update the Rust dependencies to the newest compatible versions
+# (Cargo.lock), run the same checks and tests as ci.yaml with them (checks,
+# unit tests, the end-to-end core and backends tiers), and open (or refresh) a
+# pull request from the `deps/update` branch. Nothing happens when everything
+# is current or a test fails. The pull request also lists the direct
+# dependencies with a newer, incompatible release: those need a change in
+# Cargo.toml by hand.
+#
+# This job also refreshes the job images the workflows run in (rust:trixie,
+# rust:1-bookworm, which the static builds use too), which the runner
+# otherwise keeps as it first pulled them.
+#
+# The branch is rebuilt from master on every run, so don't push your own commits
+# to it: fix-ups go on master, or on a branch of your own.
+#
+# Pushes and opens the pull request with an authorized integration of the
+# repository owner (user settings → Authorized Integrations; see
+# ci/oidc-token.sh), whose audience is UPDATE_AUDIENCE below: type Forgejo
+# Actions (Local), source repository this one, with write:repository (pushing
+# and pull requests), limited to this repository. Its pushes count as the
+# owner's, so unlike pushes with the job's built-in token they start the pull
+# request's checks (ci.yaml).
+name: Update dependencies
+
+on:
+  schedule:
+    - cron: "37 5 * * 1" # Mondays 05:37 UTC
+  workflow_dispatch:
+
+# One update run at a time: a run started while another is busy (schedule plus
+# a manual dispatch, or a re-run) waits for it instead of racing it on the
+# branch and the pull request.
+concurrency:
+  group: update-deps
+  cancel-in-progress: false
+
+env:
+  BRANCH: deps/update
+  BASE: master
+  CI: "true"
+  UPDATE_AUDIENCE: u:1:11cbe42d-73e4-4a90-89f1-c4e413f935af
+
+jobs:
+  update:
+    runs-on: docker
+    enable-openid-connect: true
+    container:
+      image: docker.io/library/rust:trixie
+    env:
+      CONTAINER_RUNTIME: podman
+      CONTAINER_HOST: unix:///var/run/docker.sock
+      E2E_PREFIX: ssh-casign-e2e-deps-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out
+        run: |
+          git init -q .
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}.git"
+          git fetch -q --depth 2 origin "$BASE"
+          git checkout -q -B "$BASE" FETCH_HEAD
+
+      - name: Install tools
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -qq -y --no-install-recommends podman python3 jq curl ca-certificates >/dev/null
+          rustup component add rustfmt clippy >/dev/null 2>&1 || true
+          podman version --format 'Podman client {{.Client.Version}}, server {{.Server.Version}}'
+
+      - name: Refresh the job images for the next runs
+        run: |
+          podman pull --quiet docker.io/library/rust:trixie >/dev/null
+          podman pull --quiet docker.io/library/rust:1-bookworm >/dev/null
+
+      - name: Update dependencies
+        id: update
+        run: |
+          ci/update-deps.sh > /tmp/summary.md
+          cat /tmp/summary.md
+          if git diff --quiet; then
+            echo "Everything is up to date."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checks and unit tests
+        if: steps.update.outputs.changed
+        run: ci/check.sh
+
+      - name: End-to-end tests
+        if: steps.update.outputs.changed
+        run: tests/e2e/run.sh --tier core --tier backends
+
+      # run.sh removes its containers when it ends; this also covers a
+      # cancelled run.
+      - name: Remove containers, network and image
+        if: always() && steps.update.outputs.changed
+        run: |
+          podman ps -aq --filter "name=^$E2E_PREFIX-" | xargs -r podman rm -f >/dev/null
+          podman network rm --force "$E2E_PREFIX" >/dev/null 2>&1 || true
+          podman rmi --ignore "localhost/$E2E_PREFIX-runner:latest" >/dev/null
+          podman image prune --force >/dev/null
+
+      - name: Push branch
+        id: push
+        if: steps.update.outputs.changed
+        run: |
+          # The token is valid for an hour: fetched here, after the tests.
+          token=$(ci/oidc-token.sh "$UPDATE_AUDIENCE")
+          echo "::add-mask::$token"
+          echo "TOKEN=$token" >> "$GITHUB_ENV"
+          auth=$(printf 'oidc:%s' "$token" | base64 -w0)
+          echo "::add-mask::$auth"
+          git config "http.${{ github.server_url }}/.extraheader" "Authorization: basic $auth"
+          git config user.name "Forgejo Actions"
+          git config user.email "actions@noreply.${GITHUB_SERVER_URL#*://}"
+          git switch -q -C "$BRANCH"
+          git commit -q -a -m "Update dependencies" -m "$(cat /tmp/summary.md)"
+
+          if git fetch -q --depth=2 origin "$BRANCH" 2>/dev/null; then
+            remote=$(git rev-parse FETCH_HEAD)
+            # Same updates on top of the same base: leave the branch (and the
+            # pull request's checks) alone.
+            if git diff --quiet "$remote" HEAD &&
+               [ "$(git rev-parse "$remote^" 2>/dev/null)" = "$(git rev-parse HEAD^)" ]; then
+              echo "$BRANCH already has these updates on top of the current $BASE."
+              exit 0
+            fi
+            # Replace the branch only if nobody pushed to it since we looked.
+            git push -q --force-with-lease="$BRANCH:$remote" origin "$BRANCH"
+          else
+            git push -q origin "$BRANCH"
+          fi
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update pull request
+        if: steps.update.outputs.changed
+        run: |
+          python3 - <<'EOF'
+          import json, os, urllib.error, urllib.request
+
+          env = os.environ
+          api = f"{env['GITHUB_SERVER_URL']}/api/v1/repos/{env['GITHUB_REPOSITORY']}"
+          branch, base = env["BRANCH"], env["BASE"]
+
+          def call(method, path, body=None):
+              req = urllib.request.Request(
+                  api + path, method=method,
+                  data=body and json.dumps(body).encode(),
+                  headers={"Authorization": f"Bearer {env['TOKEN']}", "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req) as r:
+                      return json.load(r) if r.status != 204 else None
+              except urllib.error.HTTPError as e:
+                  raise RuntimeError(f"{method} {path}: {e.code} {e.read().decode()}") from None
+
+          body = (
+              "Dependency updates found by the weekly *Update dependencies* workflow.\n\n"
+              + open("/tmp/summary.md").read()
+              + "\nWith these versions the checks, unit tests and end-to-end tests (core and "
+                "backends) pass. The *CI* check on this pull request runs them again and "
+                "publishes the packages as `pr-<number>`."
+          )
+
+          # Forgejo may report head.ref as refs/pull/<n>/head; head.label is
+          # always the branch name.
+          def find_open():
+              return next((pr for pr in call("GET", "/pulls?state=open&limit=50")
+                           if pr["base"]["ref"] == base and branch in (pr["head"]["label"], pr["head"]["ref"])), None)
+
+          def update(pr):
+              call("PATCH", f"/pulls/{pr['number']}", {"body": body})
+              print(f"Updated {pr['html_url']}")
+
+          pr = find_open()
+          if pr:
+              update(pr)
+          else:
+              try:
+                  pr = call("POST", "/pulls", {"head": branch, "base": base, "title": "Update dependencies", "body": body})
+                  print(f"Opened {pr['html_url']}")
+              except RuntimeError:
+                  # Opened by someone else in the meantime: update that one.
+                  pr = find_open()
+                  if not pr:
+                      raise
+                  update(pr)
+          EOF

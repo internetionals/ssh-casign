@@ -1,0 +1,22 @@
+# ssh-casign-service as a general container image: the static binary (every
+# backend that links statically, rustls) on distroless, as a non-root user.
+# Built by build.sh, which provides ssh-casign-service in the build context.
+#
+# Configuration: mount it at /etc/ssh-casign/config.toml, or set
+# SSH_CASIGN_CONFIG (another path) or SSH_CASIGN_CONFIG_TOML (the TOML
+# itself). The service listens on 0.0.0.0:3000 unless the configuration's
+# `listen`, SSH_CASIGN_LISTEN or PORT say otherwise.
+FROM gcr.io/distroless/static-debian12:nonroot
+ARG VERSION=""
+ARG REVISION=""
+ARG SOURCE=""
+LABEL org.opencontainers.image.title="ssh-casign-service" \
+      org.opencontainers.image.description="SSH certificate authority for OpenID Connect identities" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.source="${SOURCE}"
+COPY ssh-casign-service /usr/local/bin/ssh-casign-service
+ENV SSH_CASIGN_CONFIG=/etc/ssh-casign/config.toml
+EXPOSE 3000
+USER nonroot
+ENTRYPOINT ["/usr/local/bin/ssh-casign-service"]

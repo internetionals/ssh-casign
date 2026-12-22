@@ -1,6 +1,6 @@
 [package]
 name = "ssh-casign-ca-barbican"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 description = "ssh-casign CA backend: CA key stored in OpenStack Barbican, with Keystone authentication"
 

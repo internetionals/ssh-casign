@@ -15,3 +15,8 @@ members = [
 	"ssh-casign-service",
 	"ssh-casign-store",
 ]
+
+# One version for every crate: release tags (v1.2.3) match it; see
+# ci/set-version.sh.
+[workspace.package]
+version = "0.1.0"

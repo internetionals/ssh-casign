@@ -1,6 +1,6 @@
 [package]
 name = "ssh-casign-ca-gcp"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 description = "ssh-casign CA backend: Google Cloud KMS, with Google credentials (key file, gcloud, metadata server)"
 

@@ -1,0 +1,85 @@
+# Removes image tags and generic package versions (ci/registry.sh: every
+# package) that no longer have a source:
+#
+#   branch deleted          branch-<branch>   (see ci.yaml)
+#   pull request closed     pr-<number>       (merged or not)
+#   daily, and by hand      every branch-* and pr-* tag whose branch is gone
+#                           or whose pull request is no longer open, in case an
+#                           event was missed (runner down)
+#
+# Release tags and latest are never removed.
+#
+# Authenticates with the same authorized integration as ci.yaml (see there
+# and ci/oidc-token.sh): write:package only, so its workflow restriction must
+# allow cleanup.yaml as well. The sweep reads the branches and pull requests
+# anonymously (this repository is public).
+name: Clean up packages
+
+on:
+  delete:
+  pull_request:
+    types: [closed]
+  schedule:
+    - cron: "17 4 * * *" # daily 04:17 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only list what the sweep would delete
+        type: boolean
+        default: false
+
+env:
+  PUBLISH_AUDIENCE: u:1:4672748d-4282-44d2-a6f5-18a1fff53c60
+
+concurrency:
+  group: package-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    # Only branch deletions; deleting a tag leaves its image alone. Pull
+    # requests from forks or AGit (head refs/pull/<n>/head) have no image, and
+    # get no OIDC token.
+    if: >-
+      (github.event_name != 'delete' || github.event.ref_type == 'branch') &&
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        !startsWith(github.event.pull_request.head.ref, 'refs/pull/')))
+    runs-on: docker
+    enable-openid-connect: true
+    container:
+      image: docker.io/library/rust:trixie
+    env:
+      FORGEJO_URL: ${{ github.server_url }}
+      REPOSITORY: ${{ github.repository }}
+      DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+    steps:
+      # The scripts of the default branch: a deleted branch can't be checked out.
+      - name: Check out
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "${{ github.server_url }}/${{ github.repository }}.git" "${{ github.event.repository.default_branch || 'master' }}"
+          git checkout -q FETCH_HEAD
+
+      - name: Install jq
+        run: |
+          apt-get update -qq
+          apt-get install -qq -y --no-install-recommends jq >/dev/null
+
+      - name: Get a token
+        run: |
+          token=$(ci/oidc-token.sh "$PUBLISH_AUDIENCE")
+          echo "::add-mask::$token"
+          echo "TOKEN=$token" >> "$GITHUB_ENV"
+
+      - name: Delete the tag of the deleted branch
+        if: github.event_name == 'delete'
+        run: ci/registry.sh delete "$(ci/branch-tag.sh "${{ github.event.ref }}")"
+
+      - name: Delete the tag of the closed pull request
+        if: github.event_name == 'pull_request'
+        run: ci/registry.sh delete "pr-${{ github.event.pull_request.number }}"
+
+      - name: Sweep stale branch and pull request tags
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: ci/registry.sh sweep

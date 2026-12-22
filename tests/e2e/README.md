@@ -90,12 +90,34 @@ passing against the real service.
 CI
 --
 
+### Forgejo Actions
+
+`.forgejo/workflows/ci.yaml` has two jobs: `check` runs `ci/check.sh` (fmt, clippy
+for every feature combination, unit tests, the client's Windows build), then `e2e`
+runs `run.sh --tier core --tier backends`. It needs a runner with the label `docker`
+whose Podman socket is mounted into job containers (forgejo-runner:
+`container.docker_host`).
+
+The `e2e` job is only a Podman client: with `CONTAINER_HOST` set, `run.sh` starts the
+dependencies and the suite on the runner's Podman, next to the job. Bind mounts there
+would name paths on the runner host, so `run.sh` copies the fixtures and the source
+into the containers between `create` and `start`. Each run names its containers,
+network and image after `E2E_PREFIX` (run ID and attempt), and a final step removes
+them, also when the run is cancelled. The cargo registry and build output stay on the
+runner as the volumes `ssh-casign-e2e-cargo` and `ssh-casign-e2e-target`.
+
+To try that mode locally, point `CONTAINER_HOST` at the podman machine's socket
+(`podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}'`) and run
+from a tree without `target/`, since the whole source is copied.
+
+### Woodpecker
+
 `.woodpecker/` has two workflows: `check.yaml` runs `ci/check.sh` (fmt, clippy for
 every feature combination, unit tests, the client's Windows build), then `e2e.yaml`
 runs the `core` and `backends` tiers, with the dependencies as Woodpecker services
 under the same names. They work on Woodpecker's Docker, podman and Kubernetes
 backends. When you change a dependency's image or arguments, change it in both
-`run.sh` and `.woodpecker/e2e.yaml`.
+`run.sh` and `.woodpecker/e2e.yaml` (Forgejo Actions uses `run.sh` as is).
 
 `ci/woodpecker-local.sh` runs the workflows with `woodpecker-cli exec` against the
 local podman (its Docker-compatible API), without a Woodpecker server, and exits with

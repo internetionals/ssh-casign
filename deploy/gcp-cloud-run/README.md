@@ -12,6 +12,12 @@ metadata server, so the configuration contains no secrets.
 Build
 -----
 
+CI publishes the image without a configuration as
+`code.i10s.nl/internetionals/ssh-casign-cloud-run` (amd64, arm64; with every backend
+but PKCS#11). Cloud Run runs images from Artifact Registry: copy it there (or use a
+remote repository), and give it the configuration as a secret mounted at
+`/etc/ssh-casign/config.toml`, or in `SSH_CASIGN_CONFIG_TOML`. Or build it yourself:
+
 ```sh
 CONFIG=path/to/config.toml deploy/gcp-cloud-run/build.sh
 # -> container image ssh-casign-cloud-run:latest (linux/amd64)

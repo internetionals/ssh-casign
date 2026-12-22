@@ -1,0 +1,113 @@
+# Makes a release: Actions → Release → Run workflow.
+#
+#   1. sets the version in Cargo.toml and Cargo.lock (ci/set-version.sh):
+#      raises the patch version by default; minor, major, or an exact version
+#      (such as 1.2.0-rc.1, or the current one for a first release) on request
+#   2. runs the checks and unit tests with it (ci/check.sh)
+#   3. commits "Release v<version>" to master (nothing to commit when the version
+#      is already right), tags it v<version>, and pushes both at once: if master
+#      moved in the meantime, nothing is pushed and the run fails
+#   4. creates the release in Forgejo, with the commits since the previous
+#      release as its notes (none for the first); a version with a pre-release part (-rc.1) becomes
+#      a pre-release
+#
+# The tag push starts ci.yaml, which builds, tests and publishes the packages
+# as v<version> (and latest, see ci/publish-tags.sh).
+#
+# Pushes and creates the release with the authorized integration of
+# UPDATE_AUDIENCE, the same one as update-deps.yaml (write:repository, limited
+# to this repository); its workflow restriction, if any, must allow
+# release.yaml too.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Part of the version to raise
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      version:
+        description: Or this exact version instead (e.g. 1.2.0-rc.1)
+        type: string
+        default: ""
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  BASE: master
+  CI: "true"
+  UPDATE_AUDIENCE: u:1:11cbe42d-73e4-4a90-89f1-c4e413f935af
+
+jobs:
+  release:
+    runs-on: docker
+    enable-openid-connect: true
+    container:
+      image: docker.io/library/rust:trixie
+    steps:
+      # The whole history and the tags, for the release notes.
+      - name: Check out
+        run: |
+          git init -q .
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}.git"
+          git fetch -q --tags origin "$BASE"
+          git checkout -q -B "$BASE" FETCH_HEAD
+
+      - name: Install tools
+        run: |
+          apt-get update -qq
+          apt-get install -qq -y --no-install-recommends jq >/dev/null
+          rustup component add rustfmt clippy >/dev/null 2>&1 || true
+
+      - name: Set the version
+        env:
+          SPEC: ${{ inputs.version || inputs.bump || 'patch' }}
+        run: |
+          version=$(ci/set-version.sh "$SPEC")
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "Releasing v$version"
+          git diff
+
+      - name: Checks and unit tests
+        run: ci/check.sh
+
+      - name: Commit, tag and push
+        run: |
+          token=$(ci/oidc-token.sh "$UPDATE_AUDIENCE")
+          echo "::add-mask::$token"
+          auth=$(printf 'oidc:%s' "$token" | base64 -w0)
+          echo "::add-mask::$auth"
+          git config "http.${{ github.server_url }}/.extraheader" "Authorization: basic $auth"
+          git config user.name "Forgejo Actions"
+          git config user.email "actions@noreply.${GITHUB_SERVER_URL#*://}"
+
+          previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
+          echo "PREVIOUS=$previous" >> "$GITHUB_ENV"
+          if ! git diff --quiet; then
+            git commit -q -a -m "Release v$VERSION"
+          fi
+          git tag -a "v$VERSION" -m "Release v$VERSION"
+          git push --atomic origin "HEAD:refs/heads/$BASE" "refs/tags/v$VERSION"
+
+      - name: Create the release
+        run: |
+          if [ -n "$PREVIOUS" ]; then
+            notes=$(printf 'Changes since %s:\n\n' "$PREVIOUS"
+                    git log --no-merges --format='- %s (%h)' "$PREVIOUS..v$VERSION")
+          else
+            notes="First release."
+          fi
+          case $VERSION in *-*) prerelease=true ;; *) prerelease=false ;; esac
+
+          token=$(ci/oidc-token.sh "$UPDATE_AUDIENCE")
+          echo "::add-mask::$token"
+          jq -n --arg tag "v$VERSION" --arg body "$notes" --argjson pre "$prerelease" \
+            '{tag_name: $tag, name: $tag, body: $body, prerelease: $pre}' |
+            curl --fail-with-body --silent --show-error -X POST \
+              -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+              --data @- "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/releases" |
+            jq -r '"Created " + .html_url'

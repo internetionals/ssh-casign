@@ -1,6 +1,6 @@
 [package]
 name = "ssh-casign-core"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 description = "ssh-casign service logic: OIDC, certificate policy, key IDs, audit, HTTP API"
 

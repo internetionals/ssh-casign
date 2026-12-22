@@ -13,6 +13,18 @@ configuration contains no secrets.
 Build
 -----
 
+CI publishes the image without a configuration as
+`code.i10s.nl/internetionals/ssh-casign-lambda` (amd64, arm64; with every backend but
+PKCS#11). Lambda only runs images from ECR, so add the configuration and push the
+result there:
+
+```dockerfile
+FROM code.i10s.nl/internetionals/ssh-casign-lambda:latest
+COPY config.toml /var/task/config.toml
+```
+
+Or build it yourself:
+
 ```sh
 CONFIG=path/to/config.toml deploy/aws-lambda/build.sh
 # -> container image ssh-casign-lambda:latest (linux/arm64)

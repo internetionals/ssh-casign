@@ -1,7 +1,15 @@
 [package]
 name = "ssh-casign-client"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
+
+[features]
+default = ["tls-native"]
+# TLS for HTTPS to the service and the IdP: the platform's TLS stack, or
+# rustls (with the OS certificate store and built-in Mozilla roots) for static
+# builds.
+tls-native = ["reqwest/native-tls"]
+tls-rustls = ["reqwest/rustls-tls-native-roots", "reqwest/rustls-tls-webpki-roots"]
 
 [dependencies]
 base64ct = { version = "1.8.3", features = ["alloc"] }
@@ -10,7 +18,7 @@ color-eyre = "0.6.3"
 dirs = "5.0.1"
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "linux-native"] }
 rand = "0.8.5"
-reqwest = { version = "0.11.13", features = ["native-tls", "json"] }
+reqwest = { version = "0.11.13", default-features = false, features = ["json"] }
 sha2 = "0.10.9"
 serde = { version = "1.0.214", features = ["derive", "rc"] }
 serde_json = "1.0.132"

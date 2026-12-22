@@ -32,10 +32,11 @@ Legend: ✅ done · 🟡 partial · ❌ not started.
 | Shared storage, issuance index         |  ✅   | optional; file, S3, GCS, Azure Blob                    |
 | Signed trust statement, pinning        |  ✅   | automatic or offline trust keys, k of n (trust.md)     |
 | Serverless packages                    |  ✅   | Azure Functions, AWS Lambda, Google Cloud Run          |
+| Published packages                     |  🟡   | images, static binaries; CI hasn't published yet       |
 | Config and secrets                     |  ✅   | file or `SSH_CASIGN_CONFIG_TOML`; secrets from files   |
 | TLS termination in the service         |  ❌   | run behind a TLS-terminating proxy for now             |
 | Health endpoints                       |  ✅   | `/healthz` (liveness), `/readyz` (IdPs, CAs, store)    |
-| Automated tests                        |  ✅   | unit tests; tests/e2e suite; Woodpecker CI             |
+| Automated tests                        |  ✅   | unit tests; tests/e2e suite; Forgejo Actions CI        |
 
 ### Client
 
@@ -78,13 +79,23 @@ A round of tests on the real platforms (one per cloud is enough to start) is the
 valuable next step: emulators accept things the real services may not (LocalStack
 doesn't check SigV4 signatures, for example).
 
-### 2. CI hasn't run on a Woodpecker server yet
+### 2. CI is new
 
 The end-to-end suite is in the repository ([tests/e2e](../tests/e2e/README.md)): 20
 scenarios in three tiers, against Dex, a mock IdP, OpenBao, LocalStack, Azurite,
 fake-gcs-server, Lowkey Vault, SoftHSM, the mocks and `sshd`, run with one command
 (`tests/e2e/run.sh`). `ci/check.sh` runs the static checks and unit tests.
 
+- Forgejo Actions (`.forgejo/workflows/ci.yaml`) runs both, `run.sh` against the
+  runner's Podman socket. Its remote mode (copying instead of bind mounts) passed
+  locally against the podman machine's socket; the workflow hasn't run on the
+  Forgejo runner yet.
+- Publishing (the `publish` job, `ci/build-artifacts.sh`, `ci/registry.sh`): the
+  images and static binaries build locally through the remote socket; pushing to the
+  registry, the generic package uploads, `cleanup.yaml`, `update-deps.yaml` and
+  `release.yaml` haven't run. The static builds aren't cached between job containers
+  except through the runner's `ssh-casign-build-*` volumes.
+- The static binaries and images have no PKCS#11 (a static binary can't load a module).
 - The workflows in `.woodpecker/` (`check`, then `e2e`) pass in full with
   `ci/woodpecker-local.sh` (`woodpecker-cli exec` on podman): all checks, 16
   scenarios, 213 checks. They haven't run on a Woodpecker server and agent yet, nor
@@ -94,8 +105,9 @@ fake-gcs-server, Lowkey Vault, SoftHSM, the mocks and `sshd`, run with one comma
   fix in PR #7535). That is harmless as long as service failures are ignored, which
   is the default; Woodpecker 4.0 wants to remove that option, and then every run on
   podman would fail. Before upgrading, pin a release that has the fix.
-- The `packages` tier (container images, podman secrets) runs locally only; CI would
-  need a runner that may start containers.
+- The `packages` tier (container images, podman secrets) runs locally only. The
+  Forgejo runner may start containers, but the tier runs on the host and bind-mounts
+  build output, so it would need the same copy treatment as `run.sh`.
 - The client's Windows build is only checked (`cargo check`), not tested on Windows.
 
 ### 3. Service operations

@@ -1,0 +1,191 @@
+# Forgejo Actions: the checks and unit tests (ci/check.sh), then the
+# end-to-end suite's core and backends tiers (tests/e2e/run.sh), then build
+# and publish the packages (ci/build-artifacts.sh, ci/registry.sh):
+#
+#   code.i10s.nl/internetionals/ssh-casign            general service image
+#   code.i10s.nl/internetionals/ssh-casign-lambda     AWS Lambda base image
+#   code.i10s.nl/internetionals/ssh-casign-cloud-run  Google Cloud Run image
+#   generic packages ssh-casign-client and ssh-casign-service: static Linux
+#   binaries (x86_64, aarch64) and SHA256SUMS
+#
+# Images are multi-arch (amd64, arm64). Tags (and generic package versions):
+#
+#   push to master          branch-master
+#   pull request            pr-<number>
+#   release tag v1.2.3      v1.2.3, and latest when it is the highest release
+#                           that is not a pre-release (v1.2.3-rc.1)
+#
+# A release tag must match the version in Cargo.toml (ci/publish-tags.sh):
+# make releases with release.yaml. Pull requests from forks, and AGit pull
+# requests (head refs/pull/<n>/head), are built but not published: Forgejo
+# gives them no OIDC token. cleanup.yaml removes the tags of deleted branches
+# and closed pull requests.
+#
+# Publishing authenticates with an authorized integration of the repository
+# owner (user settings → Authorized Integrations; see ci/oidc-token.sh): type
+# Forgejo Actions (Local), source repository this one, workflows ci.yaml and
+# cleanup.yaml, with write:package and access to all (or public) resources.
+# Its audience is PUBLISH_AUDIENCE below.
+#
+# The end-to-end job runs tests/e2e/run.sh against the runner's Podman: the
+# dependencies and the suite run as containers next to the job, not in it, on
+# a network of their own. Needs a runner with the label `docker` whose Podman
+# (or Docker) socket is mounted into job containers (forgejo-runner:
+# container.docker_host). Whoever can run a workflow controls that Podman, so
+# keep pull requests from forks in mind.
+#
+# Each run uses its own names (E2E_PREFIX) so runs don't collide; the cargo
+# registry and build output stay on the runner as the volumes
+# ssh-casign-e2e-cargo and ssh-casign-e2e-target, as a cache.
+#
+# The packages tier (container images, podman secrets) runs locally only:
+# tests/e2e/run.sh --tier packages. .woodpecker/ holds the same pipeline for
+# Woodpecker.
+name: CI
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+# A newer push to the same branch or pull request replaces a running build.
+# (Each release tag is its own group, so release builds are never replaced.)
+concurrency:
+  group: ci-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: true
+
+env:
+  PUBLISH_AUDIENCE: u:1:4672748d-4282-44d2-a6f5-18a1fff53c60
+
+jobs:
+  check:
+    runs-on: docker
+    container:
+      image: docker.io/library/rust:1-bookworm
+    steps:
+      # Plain git instead of actions/checkout: the image has no Node.js, and
+      # the repository is public.
+      - name: Check out
+        run: |
+          git init -q .
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}.git"
+          git fetch -q --depth 1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+
+      - name: Checks and unit tests
+        run: |
+          rustup component add clippy rustfmt
+          ci/check.sh
+
+  e2e:
+    needs: check
+    runs-on: docker
+    container:
+      image: docker.io/library/rust:trixie
+    env:
+      CI: "true"
+      CONTAINER_RUNTIME: podman
+      # The runner's Podman; with CONTAINER_HOST set, podman is its client.
+      CONTAINER_HOST: unix:///var/run/docker.sock
+      E2E_PREFIX: ssh-casign-e2e-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out
+        run: |
+          git init -q .
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}.git"
+          git fetch -q --depth 1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+
+      - name: Install podman
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -qq -y --no-install-recommends podman >/dev/null
+          podman version --format 'Podman client {{.Client.Version}}, server {{.Server.Version}}'
+
+      - name: End-to-end tests
+        run: tests/e2e/run.sh --tier core --tier backends
+
+      # run.sh removes its containers when it ends; this also covers a
+      # cancelled run. The image and the network live on the runner's Podman.
+      - name: Remove containers, network and image
+        if: always()
+        run: |
+          podman ps -aq --filter "name=^$E2E_PREFIX-" | xargs -r podman rm -f >/dev/null
+          podman network rm --force "$E2E_PREFIX" >/dev/null 2>&1 || true
+          podman rmi --ignore "localhost/$E2E_PREFIX-runner:latest" >/dev/null
+          podman image prune --force >/dev/null
+
+  publish:
+    needs: [check, e2e]
+    runs-on: docker
+    enable-openid-connect: true
+    container:
+      image: docker.io/library/rust:trixie
+    env:
+      CI: "true"
+      CONTAINER_RUNTIME: podman
+      CONTAINER_HOST: unix:///var/run/docker.sock
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      LOCAL: localhost/ssh-casign-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      # Published for everything but pull requests from forks or AGit.
+      PUBLISH: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.event.pull_request.head.ref, 'refs/pull/')) }}
+    steps:
+      - name: Check out
+        run: |
+          git init -q .
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}.git"
+          git fetch -q --depth 1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+
+      - name: Install tools
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -qq -y --no-install-recommends podman jq curl ca-certificates >/dev/null
+          podman version --format 'Podman client {{.Client.Version}}, server {{.Server.Version}}'
+
+      - name: Choose tags
+        run: |
+          tags=$(ci/publish-tags.sh "${{ github.ref }}" "$PR_NUMBER" | tr '\n' ' ')
+          echo "TAGS=$tags" >> "$GITHUB_ENV"
+          echo "Tags: $tags"
+
+      - name: Build binaries and images
+        env:
+          SOURCE: ${{ github.event.repository.html_url }}
+          REVISION: ${{ github.sha }}
+          VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+        run: ci/build-artifacts.sh "$LOCAL"
+
+      - name: Publish
+        if: env.PUBLISH == 'true'
+        env:
+          FORGEJO_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          TOKEN=$(ci/oidc-token.sh "$PUBLISH_AUDIENCE")
+          echo "::add-mask::$TOKEN"
+          export TOKEN
+          for package in ssh-casign ssh-casign-lambda ssh-casign-cloud-run; do
+            ci/registry.sh push "$package" "$LOCAL/$package:all" $TAGS
+          done
+          for package in ssh-casign-client ssh-casign-service; do
+            for tag in $TAGS; do
+              ci/registry.sh upload "$package" "$tag" target/ci/$package/*
+            done
+          done
+
+      # The images live on the runner's Podman, not in this job container.
+      - name: Remove the local images
+        if: always()
+        run: |
+          for package in ssh-casign ssh-casign-lambda ssh-casign-cloud-run; do
+            podman manifest rm "$LOCAL/$package:all" >/dev/null 2>&1 || true
+          done
+          { podman images --format '{{.Repository}}:{{.Tag}}' | grep "^$LOCAL/" || true; } |
+            xargs -r podman rmi --ignore >/dev/null
+          podman image prune --force >/dev/null

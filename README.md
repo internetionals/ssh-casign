@@ -14,6 +14,35 @@ writes the certificate to disk or loads it into `ssh-agent`.
 > `ssh-agent` loading and `sshd` login work end to end against Dex. See
 > [docs/status.md](docs/status.md).
 
+Packages
+--------
+
+CI publishes these to code.i10s.nl for every push to `master` (tag and version
+`branch-master`), every pull request (`pr-<number>`) and every release (`v1.2.3`, and
+`latest`):
+
+| Package                                            | What                                                  |
+|----------------------------------------------------|-------------------------------------------------------|
+| `code.i10s.nl/internetionals/ssh-casign`           | the service as a container image (amd64, arm64)       |
+| `code.i10s.nl/internetionals/ssh-casign-lambda`    | base image for AWS Lambda (amd64, arm64)              |
+| `code.i10s.nl/internetionals/ssh-casign-cloud-run` | image for Google Cloud Run (amd64, arm64)             |
+| generic package `ssh-casign-client`                | static Linux client binaries (x86_64, aarch64)        |
+| generic package `ssh-casign-service`               | static Linux service binaries (x86_64, aarch64)       |
+
+The static binaries use rustls and include every backend except PKCS#11, which loads a
+module at run time and so needs a build from source. Each generic package version has a
+`SHA256SUMS`:
+
+```sh
+base=https://code.i10s.nl/api/packages/internetionals/generic/ssh-casign-client/latest
+curl -fsSLO "$base/ssh-casign-client-linux-$(uname -m)" -fsSLO "$base/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+install -m 755 "ssh-casign-client-linux-$(uname -m)" ~/.local/bin/ssh-casign-client
+```
+
+The service image reads `/etc/ssh-casign/config.toml` (or `SSH_CASIGN_CONFIG_TOML`) and
+listens on port 3000; see [deploy/container](deploy/container/README.md).
+
 Workspace layout
 ----------------
 
@@ -31,9 +60,9 @@ Workspace layout
 | `ssh-casign-ca-barbican/` | Backend: OpenStack Barbican with Keystone authentication                    |
 | `ssh-casign-client/`      | CLI client (clap): discovery, sign-in, `login`, `cert`, `logout`            |
 | `ssh-casign-proto/`       | Wire types shared by service and client                                     |
-| `deploy/`                 | Platform packages (Azure Functions, AWS Lambda, Cloud Run), static build    |
+| `deploy/`                 | Container image, platform packages (Functions, Lambda, Cloud Run), builds   |
 | `tests/e2e/`              | End-to-end suite: scenarios, fixtures, mocks; `run.sh` with podman          |
-| `ci/`                     | `check.sh`: the static checks and unit tests CI runs                        |
+| `ci/`                     | CI scripts: checks and unit tests, builds, publishing, versions, updates    |
 
 Backend crates depend only on `ssh-casign-ca`; the core never depends on a backend. The
 service binary registers the backends its Cargo features (`ca-*`) select.
@@ -217,8 +246,9 @@ right port and configuration source:
 - Google Cloud Run: [deploy/gcp-cloud-run](deploy/gcp-cloud-run/README.md) (container
   image on distroless; Cloud Run functions can't run Rust binaries).
 
-`deploy/build-static.sh` builds the static Linux binaries (musl, rustls) for these, for
-x86-64 or arm64, in a `rust` container: natively with `musl-gcc` when the target is the
+`deploy/build-static.sh` builds the static Linux binaries (musl, rustls) for these and
+for the published packages (also the client's), for x86-64 or arm64, in a `rust`
+container: natively with `musl-gcc` when the target is the
 build machine's architecture, otherwise cross-compiled with `cargo-zigbuild` (Zig
 provides the C compiler and linker; it is downloaded once and checked against its
 published SHA-256). `BUILD_METHOD=native|zig` overrides the choice.
@@ -532,7 +562,10 @@ tests/e2e/run.sh --tier packages  # the serverless images and podman secrets (on
 
 The end-to-end suite runs the real service and client against Dex, a mock IdP,
 OpenBao, LocalStack, Azurite, fake-gcs-server, Lowkey Vault, SoftHSM and `sshd`, each
-in a container on one network. The same scripts run in Woodpecker CI
-(`.woodpecker/`), with the dependencies as services; `ci/woodpecker-local.sh` runs
-those workflows on the local podman, without a Woodpecker server. See
+in a container on one network. Forgejo Actions (`.forgejo/workflows/ci.yaml`) runs
+`ci/check.sh` and then `run.sh` against the runner's Podman on every push and pull
+request, and then builds and publishes the [packages](#packages). `update-deps.yaml`
+opens a weekly pull request with dependency updates, `release.yaml` makes releases, and
+`cleanup.yaml` removes the packages of gone branches and pull requests. `.woodpecker/` holds the same pipeline for Woodpecker, with the dependencies
+as services; `ci/woodpecker-local.sh` runs it on the local podman. See
 [tests/e2e/README.md](tests/e2e/README.md).
