@@ -10,6 +10,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use super::jwks::Validator;
 use axum::{
     extract::{FromRef, FromRequestParts},
     http::{header, request::Parts, HeaderValue, StatusCode},
@@ -21,7 +22,6 @@ use axum_extra::{
     TypedHeader,
 };
 use base64ct::{Base64UrlUnpadded, Encoding as _};
-use oidc_jwt_validator::Validator;
 use serde::Deserialize;
 
 use super::state::AppState;
@@ -116,27 +116,6 @@ pub(crate) struct TrustedIssuer {
     validator: Validator,
 }
 
-async fn validator(issuer: &str, audience: &[String]) -> Result<Validator, String> {
-    let http_client = reqwest::ClientBuilder::new()
-        .build()
-        .map_err(|err| err.to_string())?;
-    let mut validation_settings = oidc_jwt_validator::ValidationSettings::new();
-    // Without listing them as required, `iss` and `aud` are only checked
-    // when the token happens to contain them.
-    validation_settings.set_required_spec_claims(&["exp", "iss", "aud"]);
-    validation_settings.validate_nbf = true;
-    validation_settings.set_issuer(&[issuer]);
-    validation_settings.set_audience(audience);
-    Validator::new(
-        issuer,
-        http_client,
-        oidc_jwt_validator::cache::Strategy::Automatic,
-        validation_settings,
-    )
-    .await
-    .map_err(|err| format!("OpenID Connect provider {issuer}: {err}"))
-}
-
 /// All trusted issuers, `[oidc_provider]` first.
 pub(crate) struct Issuers(Vec<TrustedIssuer>);
 
@@ -154,7 +133,7 @@ impl Issuers {
             issuer: primary.issuer.clone(),
             id_claim: primary.id_claim.clone(),
             token_policy: primary.token_policy,
-            validator: validator(&primary.issuer, &audience).await?,
+            validator: Validator::new(&primary.issuer, &audience).await?,
         }];
         for (name, config) in extra {
             if name == PRIMARY_ISSUER {
@@ -171,7 +150,7 @@ impl Issuers {
                 issuer: config.issuer.clone(),
                 id_claim: config.id_claim.clone(),
                 token_policy: config.token_policy,
-                validator: validator(&config.issuer, &config.audience)
+                validator: Validator::new(&config.issuer, &config.audience)
                     .await
                     .map_err(|err| format!("issuers.{name}: {err}"))?,
             });
@@ -196,8 +175,8 @@ impl Issuers {
         let mut last_error = None;
         for issuer in self.0.iter().filter(|issuer| issuer.issuer == iss) {
             match issuer.validator.validate::<TokenClaims>(token).await {
-                Ok(data) => return Ok((issuer, data.claims)),
-                Err(err) => last_error = Some(err.to_string()),
+                Ok(claims) => return Ok((issuer, claims)),
+                Err(err) => last_error = Some(err),
             }
         }
         Err(last_error.unwrap_or_else(|| format!("issuer {iss} is not trusted")))
