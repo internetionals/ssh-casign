@@ -1,7 +1,7 @@
 #!/bin/sh
 # The packages in the Forgejo registry: push images, upload generic packages,
 # delete tags, and sweep away the tags of branches and pull requests that are
-# gone.
+# gone, and the image digests no tag uses any more.
 #
 #   ci/registry.sh push <package> <local-image-or-manifest> <tag>...
 #   ci/registry.sh upload <package> <tag> <file>...
@@ -15,6 +15,12 @@
 # A tag is an image tag, and the version of a generic package. Generic package
 # files can't be replaced, so `upload` first deletes the version (branch-*,
 # pr-* and latest are uploaded again by every build).
+#
+# Each image push also stores its manifests as untagged versions named after
+# their digest (sha256:...): the per-architecture images of a multi-arch tag,
+# and what a tag pointed to before it moved or was deleted. The sweep deletes
+# the digests that no remaining tag refers to, except those younger than
+# KEEP_RECENT seconds (default 3600), which may belong to a push in progress.
 #
 # Environment:
 #   FORGEJO_URL     e.g. https://code.i10s.nl            (github.server_url)
@@ -101,6 +107,50 @@ type_of() {
 # harmlessly because it is linked already).
 link() { call POST "/packages/$owner/$(type_of "$1")/$1/-/link/$repo" >/dev/null 2>&1 || true; }
 
+# Seconds since the epoch of an ISO 8601 time with an offset (Forgejo's
+# created_at, e.g. 2026-12-23T00:45:44+01:00), in jq.
+JQ_EPOCH='def epoch: (.[0:19] + "Z" | fromdateiso8601) -
+  (.[19:] | if . == "Z" or . == "" then 0
+    else (.[0:1] + "1" | tonumber) * ((.[1:3] | tonumber) * 3600 + (.[4:6] | tonumber) * 60) end);'
+
+# A pull token for one image: anonymously (public packages), else with the token.
+registry_token() { # registry_token <owner/package>
+  url="${FORGEJO_URL%/}/v2/token?scope=repository:$1:pull"
+  t=$(curl --fail --silent "$url" | jq -r '.token // empty') || t=
+  [ -n "$t" ] || t=$(curl --fail --silent --show-error -u "$user:$TOKEN" "$url" | jq -r '.token // empty') || t=
+  [ -n "$t" ] || { echo "Can't get a registry token for $1." >&2; return 1; }
+  printf '%s' "$t"
+}
+
+# The digests the given tags use: each tag's own manifest and, for a multi-arch
+# tag, its per-architecture manifests. Fails rather than return a partial list.
+referenced_digests() { # referenced_digests <package> <tag>...
+  name=$(printf '%s/%s' "$owner" "$1" | tr 'A-Z' 'a-z')
+  shift
+  bearer=$(registry_token "$name") || return 1
+  for tag in "$@"; do
+    headers=$(mktemp)
+    body=$(mktemp)
+    if ! curl --fail --silent --show-error -D "$headers" -o "$body" \
+      -H "Authorization: Bearer $bearer" \
+      -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+      "${FORGEJO_URL%/}/v2/$name/manifests/$tag"; then
+      rm -f "$headers" "$body"
+      echo "Can't read the manifest of $name:$tag." >&2
+      return 1
+    fi
+    digest=$(tr -d '\r' <"$headers" | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: *//p')
+    children=$(jq -r '.manifests[]?.digest' "$body") || children=x
+    rm -f "$headers" "$body"
+    if [ -z "$digest" ] || [ "$children" = x ]; then
+      echo "No digest for $name:$tag." >&2
+      return 1
+    fi
+    printf '%s\n' "$digest"
+    [ -z "$children" ] || printf '%s\n' "$children"
+  done
+}
+
 delete_version() { # delete_version <package> <tag>
   type=$(type_of "$1")
   if [ -n "${DRY_RUN:-}" ]; then
@@ -173,7 +223,8 @@ case $cmd in
 
   sweep)
     # Each listing on its own, so a failing API call stops the sweep.
-    packages=$(call_all call "/packages/$owner?q=ssh-casign")
+    # Anonymously first, so DRY_RUN=1 works without a token for this public owner.
+    packages=$(call_all read_public "/packages/$owner?q=ssh-casign")
     branches=$(call_all read_public "/repos/$REPOSITORY/branches?")
     open_prs=$(call_all read_public "/repos/$REPOSITORY/pulls?state=open")
     branches=$(printf '%s' "$branches" | jq -r '.[].name')
@@ -193,12 +244,35 @@ case $cmd in
       type=$(type_of "$package")
       tags=$(printf '%s' "$packages" |
         jq -r --arg p "$package" --arg t "$type" '.[] | select(.name == $p and .type == $t) | .version')
+      remaining=
       for tag in $tags; do
         case $tag in
+          sha256:*) continue ;;
           branch-* | pr-*)
-            printf '%s\n' "$keep" | grep -qxF "$tag" || delete_version "$package" "$tag" || failed=1
+            if ! printf '%s\n' "$keep" | grep -qxF "$tag"; then
+              delete_version "$package" "$tag" || failed=1
+              continue
+            fi
             ;;
         esac
+        remaining="$remaining $tag"
+      done
+      [ "$type" = container ] || continue
+
+      # Untagged digests that no remaining tag uses. Without a full list of
+      # what the tags use, delete none.
+      # shellcheck disable=SC2086 # $remaining is a list of tags
+      if ! used=$(referenced_digests "$package" $remaining); then
+        echo "Not deleting digests of $package." >&2
+        failed=1
+        continue
+      fi
+      cutoff=$(($(date +%s) - ${KEEP_RECENT:-3600}))
+      digests=$(printf '%s' "$packages" | jq -r --arg p "$package" --argjson cutoff "$cutoff" \
+        "$JQ_EPOCH"' .[] | select(.name == $p and .type == "container")
+          | select((.version | startswith("sha256:")) and (.created_at | epoch) < $cutoff) | .version')
+      for digest in $digests; do
+        printf '%s\n' "$used" | grep -qxF "$digest" || delete_version "$package" "$digest" || failed=1
       done
     done
     exit $failed

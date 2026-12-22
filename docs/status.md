@@ -91,9 +91,12 @@ fake-gcs-server, Lowkey Vault, SoftHSM, the mocks and `sshd`, run with one comma
   tiers), then publishes the packages. This works: `branch-master` and the v0.2.0
   release (`v0.2.0`, `latest`) were published by CI, `release.yaml` made v0.2.0, and
   the runs for the release commit and its tag ran side by side without trouble.
-- `update-deps.yaml` (weekly) and `cleanup.yaml` (branch deletions, closed pull
-  requests, daily sweep) haven't run yet, nor has a pull request's `pr-<n>`
-  publishing.
+- `update-deps.yaml` (weekly) works: it opened PR #1, whose CI published `pr-1`;
+  merging it ran `cleanup.yaml` for the closed pull request and the deleted branch,
+  which removed `pr-1` everywhere.
+- The daily sweep now also deletes untagged image digests that no tag uses (older
+  per-architecture images left behind when a tag moves). Checked with a dry run
+  against the registry; the first real sweep hasn't run yet.
 - The static binaries and images have no PKCS#11 (a static binary can't load a module).
 - The workflows in `.woodpecker/` (`check`, then `e2e`) pass in full with
   `ci/woodpecker-local.sh` (`woodpecker-cli exec` on podman): all checks, 16

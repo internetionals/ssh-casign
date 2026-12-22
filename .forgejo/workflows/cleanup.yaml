@@ -5,7 +5,9 @@
 #   pull request closed     pr-<number>       (merged or not)
 #   daily, and by hand      every branch-* and pr-* tag whose branch is gone
 #                           or whose pull request is no longer open, in case an
-#                           event was missed (runner down)
+#                           event was missed (runner down), and every
+#                           untagged image digest no remaining tag uses
+#                           (older than an hour, see ci/registry.sh)
 #
 # Release tags and latest are never removed.
 #
@@ -80,6 +82,6 @@ jobs:
         if: github.event_name == 'pull_request'
         run: ci/registry.sh delete "pr-${{ github.event.pull_request.number }}"
 
-      - name: Sweep stale branch and pull request tags
+      - name: Sweep stale tags and unused image digests
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: ci/registry.sh sweep
