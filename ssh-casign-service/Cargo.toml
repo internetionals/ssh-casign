@@ -45,7 +45,7 @@ reqwest = { version = "0.11.13", default-features = false }
 ssh-casign-ca = { path = "../ssh-casign-ca" }
 ssh-casign-core = { path = "../ssh-casign-core" }
 tokio = { version = "1.41.1", features = ["full"] }
-toml = "0.8.19"
+toml = "1.1"
 tracing = "0.1.40"
 tracing-subscriber = { version = "0.3.18", features = ["env-filter"] }
 

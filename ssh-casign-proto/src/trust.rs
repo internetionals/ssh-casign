@@ -334,8 +334,9 @@ fn unix_from_datetime(datetime: &toml::value::Datetime) -> Result<u64, String> {
     let mut seconds =
         days_from_civil(i64::from(date.year), date.month.into(), date.day.into()) * 86_400;
     if let Some(time) = datetime.time {
-        seconds +=
-            i64::from(time.hour) * 3600 + i64::from(time.minute) * 60 + i64::from(time.second);
+        seconds += i64::from(time.hour) * 3600
+            + i64::from(time.minute) * 60
+            + i64::from(time.second.unwrap_or(0));
     }
     if let Some(toml::value::Offset::Custom { minutes }) = datetime.offset {
         seconds -= i64::from(minutes) * 60;

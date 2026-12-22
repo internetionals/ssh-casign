@@ -57,7 +57,7 @@ impl StoredToken {
                 self.keyring_entry()
                     .and_then(|entry| match entry.get_password() {
                         Ok(token) => Ok(Some(token)),
-                        Err(keyring::Error::NoEntry) => Ok(None),
+                        Err(keyring_core::Error::NoEntry) => Ok(None),
                         Err(err) => Err(err.into()),
                     })
             }
@@ -91,7 +91,7 @@ impl StoredToken {
         match self.store {
             TokenStore::Keyring => match self.keyring_entry()?.delete_credential() {
                 Ok(()) => Ok(true),
-                Err(keyring::Error::NoEntry) => Ok(false),
+                Err(keyring_core::Error::NoEntry) => Ok(false),
                 Err(err) => Err(err.into()),
             },
             TokenStore::File => {
@@ -106,9 +106,32 @@ impl StoredToken {
         }
     }
 
-    fn keyring_entry(&self) -> Result<keyring::Entry> {
-        Ok(keyring::Entry::new(KEYRING_SERVICE, &self.account)?)
+    fn keyring_entry(&self) -> Result<keyring_core::Entry> {
+        use_os_store()?;
+        Ok(keyring_core::Entry::new(KEYRING_SERVICE, &self.account)?)
     }
+}
+
+/// Makes the platform's credential store the default of `keyring_core`, once.
+fn use_os_store() -> Result<()> {
+    static STORE: std::sync::OnceLock<std::result::Result<(), String>> = std::sync::OnceLock::new();
+    STORE
+        .get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            let store = apple_native_keyring_store::keychain::Store::new();
+            #[cfg(target_os = "windows")]
+            let store = windows_native_keyring_store::Store::new();
+            #[cfg(target_os = "linux")]
+            let store = linux_keyutils_keyring_store::Store::new();
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            return store
+                .map(|store| keyring_core::set_default_store(store))
+                .map_err(|err| err.to_string());
+            #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+            Err("no OS credential store on this platform; use --token-store file".to_string())
+        })
+        .clone()
+        .map_err(|err| color_eyre::eyre::eyre!("OS credential store: {err}"))
 }
 
 fn cache_dir() -> Result<PathBuf> {
@@ -202,5 +225,22 @@ mod tests {
 
         std::env::remove_var(CACHE_DIR_ENV);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Writes, reads and deletes an entry in the real OS credential store;
+    /// `cargo test -p ssh-casign-client -- --ignored os_store`.
+    #[test]
+    #[ignore = "uses the real OS credential store"]
+    fn os_store_round_trip() {
+        let stored = StoredToken::new(TokenStore::Keyring, "https://test.invalid", "round-trip");
+        let _ = stored.delete();
+        assert_eq!(stored.load(), None);
+        stored.save("token-1");
+        assert_eq!(stored.load().as_deref(), Some("token-1"));
+        stored.save("token-2");
+        assert_eq!(stored.load().as_deref(), Some("token-2"));
+        assert!(stored.delete().unwrap());
+        assert!(!stored.delete().unwrap());
+        assert_eq!(stored.load(), None);
     }
 }

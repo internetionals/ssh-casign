@@ -113,7 +113,8 @@ pub(crate) struct Document {
 
 /// One revocation as written in the file.
 /// A serial as a TOML integer or, since TOML integers are signed 64-bit and
-/// half of all random serials are larger, as a decimal string.
+/// half of all random serials are larger, as a decimal string. (The toml
+/// crate reads unquoted integers up to u64::MAX, but other tools may not.)
 fn deserialize_serial<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<u64>, D::Error> {
@@ -135,7 +136,7 @@ fn deserialize_serial<'de, D: serde::Deserializer<'de>>(
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawEntry {
-    /// A number, or a quoted decimal string above 9223372036854775807.
+    /// A number, or a decimal string (portable above 9223372036854775807).
     #[serde(default, deserialize_with = "deserialize_serial")]
     serial: Option<u64>,
     key_id: Option<String>,
@@ -263,15 +264,7 @@ impl FileSource {
         if let Some(file) = &self.file {
             let describe = |err: &dyn std::fmt::Display| format!("{}: {err}", file.display());
             let text = std::fs::read_to_string(file).map_err(|err| describe(&err))?;
-            let raw: RawFile = toml::from_str(&text).map_err(|err| {
-                let mut message = describe(&err);
-                if message.contains("number too large") {
-                    message.push_str(
-                        "\n(serials above 9223372036854775807 must be quoted: serial = \"...\")",
-                    );
-                }
-                message
-            })?;
+            let raw: RawFile = toml::from_str(&text).map_err(|err| describe(&err))?;
             entries.extend(raw.revoked);
         }
         Ok(Loaded { entries, changed })
@@ -998,7 +991,12 @@ mod tests {
             .krl()
             .ends_with(&16361417745147627987u64.to_be_bytes()));
         assert!(toml::from_str::<RawFile>("[[revoked]]\nserial = \"-1\"\n").is_err());
-        assert!(toml::from_str::<RawFile>("[[revoked]]\nserial = 16361417745147627987\n").is_err());
+        // The TOML spec stops at i64::MAX, but the toml crate reads up to
+        // u64::MAX; quoting stays the portable way.
+        let raw =
+            toml::from_str::<RawFile>("[[revoked]]\nserial = 16361417745147627987\n").unwrap();
+        assert_eq!(raw.revoked[0].serial, Some(16361417745147627987));
+        assert!(toml::from_str::<RawFile>("[[revoked]]\nserial = 18446744073709551616\n").is_err());
     }
 
     #[test]

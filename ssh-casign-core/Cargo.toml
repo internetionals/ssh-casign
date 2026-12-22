@@ -22,5 +22,5 @@ ssh-casign-store = { path = "../ssh-casign-store" }
 ssh-key = { version = "0.6.7", features = ["p256", "p384", "p521", "ed25519", "rsa"] }
 thiserror = "2.0.3"
 tokio = { version = "1.41.1", features = ["full"] }
-toml = "0.8.19"
+toml = "1.1"
 tracing = "0.1.40"
