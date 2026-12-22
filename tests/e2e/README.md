@@ -32,6 +32,7 @@ Tiers and scenarios
 | Tier       | Scenario          | What                                                             |
 |------------|-------------------|------------------------------------------------------------------|
 | `core`     | `certificates`    | issue, `sshd` login, refusals, caching headers                   |
+|            | `health`          | `/healthz`, `/readyz` with a failing issuer; back-dating         |
 |            | `login`           | Dex: both sign-in flows, `login`, reuse, refresh tokens          |
 |            | `algorithms`      | several CAs per profile, `ssh-rsa` with `sshd`, client key types |
 |            | `audit`           | file, stdout and syslog (Unix, UDP, TCP) sinks; failing closed   |

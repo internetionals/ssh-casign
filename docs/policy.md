@@ -131,6 +131,27 @@ Requested sets **replace** the defaults; required values are still added. For ex
 `--extension permit-pty` gives a certificate with only `permit-pty` plus any
 `required_extensions`. `--no-extensions` requests an empty set.
 
+### Back-dating
+
+A certificate's `valid_after` lies 60 seconds in the past, so a server whose clock is a
+little behind the service's still accepts a fresh certificate. The validity counts from
+the time of signing: `validity = 3600` gives a certificate that expires an hour after it
+was issued, and is valid from a minute before. `min_validity` and `max_validity` apply
+to that validity, without the back-dating.
+
+The profile sets it with `backdate` (seconds, 0 to 3600); tokens and requests can't:
+
+```toml
+[profiles.default]
+ssh_ca = "default"
+validity = 3600
+backdate = 300          # servers up to 5 minutes behind
+```
+
+`backdate = 0` makes `valid_after` the time of signing. The client decides whether to
+reuse a certificate from how much of `valid_before - valid_after` is left, so with
+certificates of only seconds the back-dating makes it sign again sooner.
+
 Examples
 --------
 

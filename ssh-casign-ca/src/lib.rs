@@ -589,6 +589,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn backdate_moves_only_valid_after() {
+        let authorities = testing::authorities(&["a"]);
+        let backend = authorities["a"].backend.as_ref();
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+
+        let before = now();
+        let mut options = testing::options();
+        options.set_backdate(60);
+        let signed = signing::issue(backend, &options, SignatureAlgorithm::Ed25519)
+            .await
+            .unwrap();
+        let after = now();
+        let certificate = signed.certificate;
+        assert!((before - 60..=after - 60).contains(&certificate.valid_after()));
+        assert!((before + 3600..=after + 3600).contains(&certificate.valid_before()));
+
+        let signed = signing::issue(backend, &testing::options(), SignatureAlgorithm::Ed25519)
+            .await
+            .unwrap();
+        assert_eq!(
+            signed.certificate.valid_before() - signed.certificate.valid_after(),
+            3600,
+            "no back-dating unless asked"
+        );
+    }
+
+    #[tokio::test]
     async fn sshsig_verifies_with_ssh_key() {
         let authorities = testing::authorities(&["a"]);
         let authority = &authorities["a"];

@@ -229,10 +229,11 @@ pub async fn issue(
     algorithm: SignatureAlgorithm,
 ) -> Result<Signed, SignError> {
     let ca_key = backend.public_key();
-    let valid_after = std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
-    let valid_before = valid_after + options.validity().ok_or(SignError::UnknownValidity)?;
+    let valid_after = now.saturating_sub(options.backdate());
+    let valid_before = now.saturating_add(options.validity().ok_or(SignError::UnknownValidity)?);
     let nonce: [u8; 32] = rand::random();
     let tbs = encode_tbs(options, ca_key, &nonce, valid_after, valid_before)?;
 

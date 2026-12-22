@@ -1,7 +1,7 @@
 Project status
 ==============
 
-Snapshot of 2026-11-15 (commit `9c6e7d0`).
+Snapshot of 2026-12-22.
 
 Status per area
 ---------------
@@ -18,6 +18,7 @@ Legend: ✅ done · 🟡 partial · ❌ not started.
 | Several issuers                        |  ✅   | `[issuers.<name>]` for machines; routed by `iss`       |
 | Claims → profile selection             |  🟡   | issuer, cert type, one `claim == value`; first match   |
 | Certificate policy (defaults + limits) |  ✅   | request → token → profile; both limit (policy.md)      |
+| Clock skew                             |  ✅   | `valid_after` back-dated 60 s; per profile `backdate`  |
 | User certificates                      |  ✅   | ssh-keygen's default extensions                        |
 | Host certificates                      |  ✅   | machine, admin and orchestrator routes (hosts.md)      |
 | Key ID template, serial numbers        |  ✅   | server:profile:oidc id:app name; random 64-bit         |
@@ -33,7 +34,7 @@ Legend: ✅ done · 🟡 partial · ❌ not started.
 | Serverless packages                    |  ✅   | Azure Functions, AWS Lambda, Google Cloud Run          |
 | Config and secrets                     |  ✅   | file or `SSH_CASIGN_CONFIG_TOML`; secrets from files   |
 | TLS termination in the service         |  ❌   | run behind a TLS-terminating proxy for now             |
-| Health endpoint                        |  ❌   | no `/healthz` (discovery works as a probe)             |
+| Health endpoints                       |  ✅   | `/healthz` (liveness), `/readyz` (IdPs, CAs, store)    |
 | Automated tests                        |  ✅   | unit tests; tests/e2e suite; Woodpecker CI             |
 
 ### Client
@@ -79,7 +80,7 @@ doesn't check SigV4 signatures, for example).
 
 ### 2. CI hasn't run on a Woodpecker server yet
 
-The end-to-end suite is in the repository ([tests/e2e](../tests/e2e/README.md)): 19
+The end-to-end suite is in the repository ([tests/e2e](../tests/e2e/README.md)): 20
 scenarios in three tiers, against Dex, a mock IdP, OpenBao, LocalStack, Azurite,
 fake-gcs-server, Lowkey Vault, SoftHSM, the mocks and `sshd`, run with one command
 (`tests/e2e/run.sh`). `ci/check.sh` runs the static checks and unit tests.
@@ -101,11 +102,9 @@ fake-gcs-server, Lowkey Vault, SoftHSM, the mocks and `sshd`, run with one comma
 
 - **TLS in the service.** It speaks plain HTTP and must run behind a TLS proxy, a tunnel,
   or a platform front end. TLS for syslog over TCP is missing too.
-- **No `/healthz`.** The discovery endpoint works as a liveness probe, but there is no
-  readiness check of the IdP, the backends and the store.
 - **Rate limiting** on `/sign` and `/revoke` is left to a proxy or CDN.
-- **Clock skew.** `valid_after` is the current time; a server whose clock is a little
-  behind rejects a fresh certificate. Back-dating by about 60 seconds is common.
+- **Readiness on the serverless platforms.** `/readyz` hasn't been tried behind Cloud
+  Run, Lambda or Functions; the Lambda adapter uses `/healthz`.
 
 ### 4. Policy and identity
 
@@ -159,6 +158,10 @@ fake-gcs-server, Lowkey Vault, SoftHSM, the mocks and `sshd`, run with one comma
   Azure need `localhost`); a profile option could switch it.
 - **The client enables ssh-key's `dsa` feature,** which it doesn't need.
 - **Discovery** could hint which sign-in methods the IdP client allows.
+- **Reuse and back-dating:** `login` reuses a certificate while half of
+  `valid_before - valid_after` is left, and that span includes the back-dating. For
+  certificates of a few seconds (tests) it signs again sooner; the e2e `login`
+  scenario sets `backdate = 0`. Discovery could advertise the back-dating.
 
 ### 8. Code
 
@@ -173,7 +176,8 @@ defaults and limits, the discovery endpoint, both interactive sign-in flows,
 audit log, several CAs per profile and CA signature algorithms, the CA backends and
 serverless packages, the crate split, proxy support, host certificates, revocation (file,
 then API with shared storage), the signed trust statement, weak key checks, Vault and
-GCP federation logins, and Barbican.
+GCP federation logins, Barbican, the end-to-end suite, back-dating and the health
+endpoints.
 
 Two upstream problems are worked around: ssh-key 0.6.7 converts RSA keys for the `rsa`
 crate with the prime `p` twice (the service uses its own conversion,

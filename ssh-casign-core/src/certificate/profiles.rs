@@ -17,6 +17,13 @@ pub(crate) type TokenClaims = serde_json::Map<String, serde_json::Value>;
 /// Name of the fallback profile.
 pub(crate) const DEFAULT_PROFILE: &str = "default";
 
+/// Seconds `valid_after` lies in the past unless a profile sets `backdate`,
+/// so servers whose clock is a little behind accept a fresh certificate.
+pub(crate) const DEFAULT_BACKDATE: u64 = 60;
+
+/// Largest `backdate` a profile may set.
+const MAX_BACKDATE: u64 = 3600;
+
 /// Profile settings: the authority to sign with, the key ID template, plus
 /// the profile's defaults and limits.
 #[derive(Deserialize)]
@@ -27,6 +34,8 @@ pub(crate) struct CertificateSettings {
     /// Certificate types this profile issues.
     cert_types: Vec<CertType>,
     key_id: KeyIdTemplate,
+    /// Seconds to back-date `valid_after`; only the profile sets it.
+    backdate: u64,
     policy: Policy,
     principal_templates: PrincipalTemplates,
 }
@@ -95,6 +104,8 @@ struct RawCertificateSettings {
     cert_types: Option<Vec<CertType>>,
     #[serde(default)]
     key_id: KeyIdTemplate,
+    /// Default [`DEFAULT_BACKDATE`].
+    backdate: Option<u64>,
     #[serde(flatten)]
     policy: Policy,
     #[serde(flatten)]
@@ -124,6 +135,12 @@ impl TryFrom<RawCertificateSettings> for CertificateSettings {
         if cert_types.is_empty() {
             return Err("cert_types must name at least one certificate type".to_string());
         }
+        let backdate = raw.backdate.unwrap_or(DEFAULT_BACKDATE);
+        if backdate > MAX_BACKDATE {
+            return Err(format!(
+                "backdate must be at most {MAX_BACKDATE} seconds, not {backdate}"
+            ));
+        }
         if !raw.unknown.is_empty() {
             let keys: Vec<_> = raw.unknown.keys().map(String::as_str).collect();
             return Err(format!("unknown profile setting(s): {}", keys.join(", ")));
@@ -143,6 +160,7 @@ impl TryFrom<RawCertificateSettings> for CertificateSettings {
             ssh_ca,
             cert_types,
             key_id: raw.key_id,
+            backdate,
             policy: raw.policy,
             principal_templates,
         })
@@ -161,6 +179,11 @@ impl CertificateSettings {
 
     pub(crate) fn key_id(&self) -> &KeyIdTemplate {
         &self.key_id
+    }
+
+    /// Seconds to back-date `valid_after`.
+    pub(crate) fn backdate(&self) -> u64 {
+        self.backdate
     }
 
     /// The profile's policy as configured (principal templates unexpanded).
@@ -503,6 +526,30 @@ mod tests {
         assert!(name("google", gce.clone(), CertType::User).is_none());
         assert!(name(PRIMARY, gce, CertType::Host).is_none());
         assert!(name("google", admin, CertType::User).is_none());
+    }
+
+    #[test]
+    fn backdate_defaults_and_limit() {
+        let settings = |toml: &str| toml::from_str::<CertificateSettings>(toml);
+        assert_eq!(
+            settings("ssh_ca = \"a\"").unwrap().backdate(),
+            DEFAULT_BACKDATE
+        );
+        assert_eq!(
+            settings("ssh_ca = \"a\"\nbackdate = 0").unwrap().backdate(),
+            0
+        );
+        assert_eq!(
+            settings("ssh_ca = \"a\"\nbackdate = 3600")
+                .unwrap()
+                .backdate(),
+            3600
+        );
+        let err = settings("ssh_ca = \"a\"\nbackdate = 3601")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("at most 3600"), "{err}");
     }
 
     #[test]

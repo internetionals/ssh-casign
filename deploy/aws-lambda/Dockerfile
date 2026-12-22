@@ -15,6 +15,6 @@ WORKDIR /var/task
 # the local runtime interface emulator uses that.
 ENV PORT=8000 \
     AWS_LWA_PORT=8000 \
-    AWS_LWA_READINESS_CHECK_PATH=/.well-known/ssh-casign \
+    AWS_LWA_READINESS_CHECK_PATH=/healthz \
     SSH_CASIGN_CONFIG=/var/task/config.toml
 CMD ["ssh-casign"]

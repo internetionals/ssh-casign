@@ -16,11 +16,15 @@ pub(super) struct AppState {
     pub(super) revocations: Arc<crate::revocation::Revocations>,
     /// Client address and correlation ID behind proxies.
     pub(super) origin: crate::proxy::Resolver,
+    /// The shared store, if configured.
+    pub(super) store: Option<Arc<dyn Store>>,
     /// The store, when the issuance index is on.
     pub(super) index: Option<Arc<dyn Store>>,
     /// Weak and blocklisted keys.
     pub(super) key_checks: ssh_casign_ca::keycheck::KeyChecks,
     pub(super) duplicates: crate::key_checks::Duplicates,
+    /// The last `/readyz` result.
+    pub(super) readiness: super::health::Readiness,
 }
 
 impl AppState {
@@ -99,9 +103,11 @@ impl AppState {
             audit,
             origin,
             revocations,
+            store,
             index,
             key_checks,
             duplicates,
+            readiness: Default::default(),
         }))
     }
 }

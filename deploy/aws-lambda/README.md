@@ -26,7 +26,7 @@ CONFIG=path/to/config.toml deploy/aws-lambda/build.sh
 - The image is `public.ecr.aws/lambda/provided:al2023` with the binary as
   `/var/runtime/bootstrap` and the adapter in `/opt/extensions/`. The service listens
   on port 8000 (`PORT`, `AWS_LWA_PORT`); the adapter checks readiness on
-  `/.well-known/ssh-casign`.
+  `/healthz`.
 - Put the configuration in the image (`CONFIG`): Lambda limits all environment
   variables together to 4 KB, which a configuration can exceed.
   `SSH_CASIGN_CONFIG_TOML` works for small ones.

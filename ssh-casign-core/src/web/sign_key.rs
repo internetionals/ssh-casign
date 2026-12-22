@@ -321,7 +321,8 @@ async fn issue(
             format!("Key ID {key_id} is revoked"),
         ));
     }
-    let options = resolved.into_options(client_public_key, cert_type, serial, key_id);
+    let mut options = resolved.into_options(client_public_key, cert_type, serial, key_id);
+    options.set_backdate(profile.settings.backdate());
 
     let signed = provider.issue(&options, algorithm).await?;
     let (certificate, openssh) = (signed.certificate, signed.openssh);

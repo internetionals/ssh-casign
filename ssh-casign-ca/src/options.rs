@@ -8,6 +8,10 @@ pub struct CertificateOptions {
     pub public_key: PublicKey,
     pub cert_type: CertType,
     pub validity: Option<u64>,
+    /// Seconds to move `valid_after` into the past, so servers whose clock is
+    /// a little behind accept a fresh certificate. The validity still counts
+    /// from the time of signing.
+    pub backdate: u64,
     pub principals: Vec<Arc<str>>,
     pub key_id: Option<Arc<str>>,
     pub serial: Option<u64>,
@@ -24,6 +28,7 @@ impl<'a> CertificateOptions {
             cert_type,
             principals: Vec::new(),
             validity: None,
+            backdate: 0,
             key_id: None,
             serial: None,
             comment: None,
@@ -70,6 +75,14 @@ impl<'a> CertificateOptions {
 
     pub fn validity(&self) -> Option<u64> {
         self.validity
+    }
+
+    pub fn set_backdate(&mut self, backdate: u64) {
+        self.backdate = backdate;
+    }
+
+    pub fn backdate(&self) -> u64 {
+        self.backdate
     }
 
     pub fn set_key_id<T: Into<Arc<str>>>(&'a mut self, key_id: T) {

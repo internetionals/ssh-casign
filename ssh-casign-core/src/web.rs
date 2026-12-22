@@ -1,6 +1,7 @@
 use crate::config::Config;
 
 pub(crate) mod discovery;
+pub(crate) mod health;
 pub(crate) mod oidc;
 pub(crate) mod revoke;
 pub(crate) mod sign_key;
@@ -23,6 +24,14 @@ pub(crate) async fn main(
     let app_state = state::AppState::new(config, registry, stores).await?;
 
     let app = axum::Router::new()
+        .route(
+            "/healthz",
+            axum::routing::get(health::healthz).layer(axum::middleware::map_response(no_store)),
+        )
+        .route(
+            "/readyz",
+            axum::routing::get(health::readyz).layer(axum::middleware::map_response(no_store)),
+        )
         .route(
             &format!("/{}", ssh_casign_proto::DISCOVERY_PATH),
             axum::routing::get(discovery::discovery),

@@ -116,6 +116,24 @@ Response on success (`200`):
 Error bodies are `{ "error": "<message>" }`. A 401 has no body; the reason is in the
 `WWW-Authenticate` header.
 
+`GET /healthz` is the liveness probe: `200 ok` while the service serves requests. It
+checks nothing else, so a slow IdP or KMS never gets the service restarted.
+
+`GET /readyz` is the readiness probe. It checks that every trusted issuer's discovery
+document is reachable, that every authority's backend signs (an SSHSIG in a namespace
+of its own, which never leaves the service), and that the store answers:
+
+```json
+{ "status": "ready", "checks": { "authority:users": "ok", "issuer:primary": "ok", "store": "ok" } }
+```
+
+A failed check gives `503`, `"status": "not ready"` and `"failed"` for that check; the
+reason is only in the service log, since the endpoint is unauthenticated. Each check
+has 5 seconds, and the result is reused for 30 seconds, so frequent probes don't become
+a stream of KMS calls. An IdP or KMS outage makes every instance unready at once: use
+`/readyz` where that is what you want (taking an instance out of a load balancer while
+its own credentials don't work), and `/healthz` for restarts.
+
 ### Token validation
 
 The token must be a JWT signed by a key in the IdP's JWKS. It must contain `exp`, `iss`
@@ -253,6 +271,10 @@ taken from the client's request, else the token's claims, else the profile. The 
 and the profile can both set limits (`min_*`/`max_*`, `required_*`/`allowed_*`,
 `matching_*`), and both always apply. A request that breaks a limit is rejected; defaults
 are fitted to the limits. See [docs/policy.md](docs/policy.md) for the full rules.
+
+`valid_after` lies 60 seconds in the past (the profile's `backdate`), so servers whose
+clock is a little behind accept a fresh certificate; the validity counts from the time
+of signing.
 
 ### Key ID
 

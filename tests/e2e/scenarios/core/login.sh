@@ -17,6 +17,9 @@ id_claim = "email"
 [profiles.default]
 ssh_ca = "users"
 validity = 300
+# The 8-second certificates below would be 68 seconds wide with the default
+# back-dating, and less than half of that left fails the reuse check.
+backdate = 0
 max_validity = 28800
 principals = ["{{claim:name}}"]
 allowed_principals = ["{{claim:name}}", "{{claim:name}}-admin"]

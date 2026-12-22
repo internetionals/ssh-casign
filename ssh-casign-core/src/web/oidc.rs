@@ -179,6 +179,13 @@ impl Issuers {
         Ok(Self(issuers))
     }
 
+    /// Each issuer's name and URL, `[oidc_provider]` first.
+    pub(crate) fn names_and_urls(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .map(|issuer| (issuer.name.as_str(), issuer.issuer.as_str()))
+    }
+
     pub(crate) fn contains(&self, name: &str) -> bool {
         self.0.iter().any(|issuer| issuer.name == name)
     }
