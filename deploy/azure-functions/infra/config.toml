@@ -18,9 +18,13 @@ id_claim = "oid"        # the user's object ID: stable, unlike the UPN
 # (entra-app.sh makes assignment required), and there is no [profiles.default],
 # so a token without a known role gets a 403.
 #
-# Principals are the user's UPN (alice@contoso.com). sshd only accepts it with
-# an AuthorizedPrincipalsFile or AuthorizedPrincipalsCommand that maps it to a
-# local account; see README.md, "A test server".
+# Principals are the user's UPN (alice@contoso.com), from the optional claim
+# `upn` that entra-app.sh adds to ID tokens. Not `preferred_username`: that is
+# the name the user signed in with (an email address, a phone number, ...), it
+# can change, and Microsoft advises against using it for authorization.
+# sshd only accepts a UPN with an AuthorizedPrincipalsFile or
+# AuthorizedPrincipalsCommand that maps it to a local account; see README.md,
+# "A test server".
 
 [[profiles.map]]
 name = "admin"
@@ -30,8 +34,8 @@ value = "ssh-admin"
 ssh_ca = ["kv-ec", "kv-rsa"]
 validity = 3600
 max_validity = 28800
-principals = ["{{claim:preferred_username}}"]
-allowed_principals = ["{{claim:preferred_username}}"]
+principals = ["{{claim:upn}}"]
+allowed_principals = ["{{claim:upn}}"]
 
 [[profiles.map]]
 name = "user"
@@ -41,8 +45,8 @@ value = "ssh-user"
 ssh_ca = ["kv-ec", "kv-rsa"]
 validity = 3600
 max_validity = 3600
-principals = ["{{claim:preferred_username}}"]
-allowed_principals = ["{{claim:preferred_username}}"]
+principals = ["{{claim:upn}}"]
+allowed_principals = ["{{claim:upn}}"]
 
 # CA keys in Key Vault, used through the function app's managed identity.
 [authorities.kv-ec]

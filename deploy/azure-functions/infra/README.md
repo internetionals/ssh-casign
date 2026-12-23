@@ -35,6 +35,7 @@ In the tenant, `entra-app.sh` creates:
 | App registration `ssh-casign` | single tenant, public client flows on, redirect URI         |
 |                               | `http://localhost/callback` (mobile and desktop)            |
 | App roles                     | `ssh-user` and `ssh-admin`, in the ID token's `roles` claim |
+| Optional claim                | `upn` in ID tokens: the certificate principals              |
 | Enterprise application        | assignment required: only users with a role can sign in     |
 | API permissions               | Microsoft Graph `openid`, `profile`, `offline_access`, with |
 |                               | admin consent                                               |
@@ -169,6 +170,11 @@ curl -s $URL/readyz | jq
 Run `deploy.sh` again after changing `config.toml` or the parameters: it updates
 everything in place and keeps the CA keys.
 
+During the code deployment the Azure CLI warns "Invalid version 1.0 for runtime custom
+for function apps on the Flex Consumption plan. Supported versions for runtime custom
+are ['']". The app runs with version `1.0` (what Microsoft's samples and documentation
+use), so the template keeps it for now.
+
 Step 3: give users a role
 -------------------------
 
@@ -229,7 +235,33 @@ ssh-casign-client --sign-in browser login -I laptop    # browser, loopback redir
 ssh-add -L | grep cert | ssh-keygen -L -f -            # look at the certificate
 ```
 
-The key ID reads `azure-trial:user:<object ID>:laptop`. The principal is your UPN.
+The key ID reads `azure-trial:user:<object ID>:laptop`. The principal is your UPN, from
+the optional claim `upn`: a name the tenant manages, unlike `preferred_username`, which
+is whatever name the user signed in with. Entra issues `upn` only for sign-ins with a
+tenant account. A user who signs in with a personal Microsoft account (an
+`@hotmail.com` or `@outlook.com` address linked to their tenant user) gets no `upn`,
+and so a 403 "no principals for this certificate": sign in with the tenant user name
+(`…@<tenant>.onmicrosoft.com` or your own domain) instead.
+
+`login` adds the key and certificate to the agent in `SSH_AUTH_SOCK`. Agents that only
+offer keys of their own, such as Secretive (Secure Enclave keys) or 1Password, refuse
+that. Keep such an agent for your other keys and give ssh-casign an OpenSSH agent of
+its own:
+
+```sh
+ssh-agent -a ~/.ssh/ssh-casign.sock         # once per boot, or from a launchd agent
+SSH_AUTH_SOCK=~/.ssh/ssh-casign.sock ssh-casign-client login -I laptop
+```
+
+```text
+# ~/.ssh/config, above a general IdentityAgent line
+Host trial-server
+    IdentityAgent ~/.ssh/ssh-casign.sock
+```
+
+Or do without an agent: `ssh-casign-client cert ~/.ssh/id_ed25519.pub` writes
+`~/.ssh/id_ed25519-cert.pub`, which ssh uses with `IdentityFile ~/.ssh/id_ed25519` and
+`IdentityAgent none` for the host.
 
 Step 6: a test server
 ---------------------
@@ -306,6 +338,7 @@ that differs from the expectation is a finding for [docs/status.md](../../../doc
 | Browser flow     | `--sign-in browser`, redirect to `localhost:<port>`    | Entra accepts the random port               |
 | Refresh token    | second `login --new` within the hour                   | no sign-in prompt (see below)               |
 | `roles` claim    | user with and without a role                           | profile `user`/`admin`; no role: refused    |
+| `upn` claim      | tenant account; personal Microsoft account             | principal is the UPN; personal: 403         |
 | Client address   | `src=` in the audit records                            | your public IP, not loopback                |
 | Audit records    | in App Insights `traces`                               | every certificate has a record              |
 | Trust statement  | `trust pin` with the fingerprints from Key Vault       | pinned                                      |
@@ -349,6 +382,8 @@ Troubleshooting
 | `AADSTS50146` (signing key)                       | the app has custom claims: use a new registration                      |
 | "exists, but this script didn't create it"        | see "An existing registration" below                                   |
 | `AADSTS50011` (redirect URI mismatch)             | redirect `http://localhost/callback` missing on the app registration   |
+| 403 "no principals for this certificate"          | no `upn`: signed in with a personal Microsoft account                  |
+| "ssh-agent refused the key and certificate"       | the agent accepts no keys (Secretive, 1Password): see Step 5           |
 | 403 "no profile matched"                          | token has no `roles` claim: role assigned after sign-in? `logout`      |
 | `src=127.0.0.1` in the audit log                  | Flex sends no `X-Forwarded-For`: a finding; report it                  |
 

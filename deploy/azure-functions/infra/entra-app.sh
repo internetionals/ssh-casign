@@ -18,7 +18,8 @@
 # The registration is a public client: device flow ("Allow public client
 # flows") and the browser flow with a loopback redirect (http://localhost,
 # any port, path /callback). Its app roles end up in the ID token's `roles`
-# claim, which config.toml maps to profiles. Assignment is required, so only
+# claim, which config.toml maps to profiles, and its ID tokens carry the
+# optional claim `upn` (the principals). Assignment is required, so only
 # users with a role can sign in at all.
 #
 # Needs the Azure CLI, signed in to the tenant (az login), as someone who may
@@ -111,6 +112,16 @@ EOF
   }
 ]
 EOF
+  # The optional claim `upn` in ID tokens: config.toml takes the principals
+  # from it. (An optional claim, not a claims mapping policy, so it needs no
+  # signing key of the app's own.)
+  cat >"$TMP/claims.json" <<EOF
+{
+  "idToken": [{ "name": "upn", "essential": false, "additionalProperties": [] }],
+  "accessToken": [],
+  "saml2Token": []
+}
+EOF
   if [ -z "$APP_ID" ]; then
     echo "creating app registration $APP_NAME" >&2
     APP_ID="$(az ad app create --display-name "$APP_NAME" \
@@ -123,7 +134,8 @@ EOF
     --is-fallback-public-client true \
     --public-client-redirect-uris "http://localhost/callback" \
     --app-roles @"$TMP/roles.json" \
-    --required-resource-accesses @"$TMP/access.json"
+    --required-resource-accesses @"$TMP/access.json" \
+    --optional-claims @"$TMP/claims.json"
 
   # The enterprise application (service principal): sign-in only for users
   # with an app role.
