@@ -9,19 +9,19 @@ default = ["native-tls"]
 # TLS for the connection to the service (one is needed; the service binary
 # chooses with its tls-native / tls-rustls features).
 native-tls = ["reqwest/native-tls"]
-rustls = ["reqwest/rustls-tls-native-roots", "reqwest/rustls-tls-webpki-roots"]
+rustls = ["reqwest/rustls"]
 
 [dependencies]
 base64ct = { version = "1.8.3", features = ["alloc"] }
-hmac = "0.12.1"
-reqwest = { version = "0.11.13", default-features = false, features = ["json"] }
+hmac = "0.13.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "form", "query"] }
 serde = { version = "1.0.214", features = ["derive"] }
 serde_json = "1.0.132"
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 ssh-casign-ca = { path = "../ssh-casign-ca" }
 ssh-casign-store = { path = "../ssh-casign-store" }
-ssh-key = { version = "0.6.7", features = ["p256", "p384", "p521", "ed25519", "rsa"] }
-toml = "0.8.19"
+ssh-key = { version = "0.7.1", features = ["p256", "p384", "p521", "ed25519", "rsa"] }
+toml = "1.1"
 
 [dev-dependencies]
 tokio = { version = "1.41.1", features = ["macros", "rt"] }

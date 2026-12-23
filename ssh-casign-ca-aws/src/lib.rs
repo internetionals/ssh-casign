@@ -142,34 +142,30 @@ fn public_key(key_spec: &str, der: &[u8]) -> Result<KeyData, String> {
             )))
         }
         "ECC_NIST_P256" => ec_point({
-            use p256::pkcs8::DecodePublicKey;
+            use p256::{elliptic_curve::sec1::ToSec1Point, pkcs8::DecodePublicKey};
             p256::PublicKey::from_public_key_der(der)
-                .map(|key| p256::EncodedPoint::from(key).as_bytes().to_vec())
+                .map(|key| key.to_sec1_point(false).as_bytes().to_vec())
                 .map_err(|err| err.to_string())
         }),
         "ECC_NIST_P384" => ec_point({
-            use p384::pkcs8::DecodePublicKey;
+            use p384::{elliptic_curve::sec1::ToSec1Point, pkcs8::DecodePublicKey};
             p384::PublicKey::from_public_key_der(der)
-                .map(|key| p384::EncodedPoint::from(key).as_bytes().to_vec())
+                .map(|key| key.to_sec1_point(false).as_bytes().to_vec())
                 .map_err(|err| err.to_string())
         }),
         "ECC_NIST_P521" => ec_point({
-            use p521::pkcs8::DecodePublicKey;
+            use p521::{elliptic_curve::sec1::ToSec1Point, pkcs8::DecodePublicKey};
             p521::PublicKey::from_public_key_der(der)
-                .map(|key| p521::EncodedPoint::from(key).as_bytes().to_vec())
+                .map(|key| key.to_sec1_point(false).as_bytes().to_vec())
                 .map_err(|err| err.to_string())
         }),
         "RSA_2048" | "RSA_3072" | "RSA_4096" => {
-            use rsa::{pkcs8::DecodePublicKey, traits::PublicKeyParts};
-            let key = rsa::RsaPublicKey::from_public_key_der(der)
+            use rsa::pkcs8::DecodePublicKey;
+            let key = rsa::PublicKey::from_public_key_der(der)
                 .map_err(|err| format!("invalid RSA public key: {err}"))?;
-            let mpint = |n: &rsa::BigUint| {
-                ssh_key::Mpint::from_positive_bytes(&n.to_bytes_be()).map_err(|err| err.to_string())
-            };
-            Ok(KeyData::Rsa(RsaPublicKey {
-                e: mpint(key.e())?,
-                n: mpint(key.n())?,
-            }))
+            RsaPublicKey::try_from(&key)
+                .map(KeyData::Rsa)
+                .map_err(|err| format!("invalid RSA public key: {err}"))
         }
         other => Err(format!(
             "KMS key spec {other} can't be used as an SSH CA key"
@@ -409,9 +405,7 @@ mod tests {
             unreachable!()
         };
         let private = encoding::rsa_private_key(keypair).unwrap();
-        let der = rsa::RsaPublicKey::from(&private)
-            .to_public_key_der()
-            .unwrap();
+        let der = rsa::PublicKey::from(&private).to_public_key_der().unwrap();
         assert_eq!(
             &public_key("RSA_2048", der.as_bytes()).unwrap(),
             key.public_key().key_data()

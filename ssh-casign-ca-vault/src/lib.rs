@@ -85,14 +85,14 @@ struct SignResult {
 }
 
 fn ec_key(pem: &str, key_type: &str) -> Result<KeyData, String> {
-    use p256::pkcs8::DecodePublicKey;
+    use p256::{elliptic_curve::sec1::ToSec1Point, pkcs8::DecodePublicKey};
     let point = match key_type {
         "ecdsa-p256" => p256::PublicKey::from_public_key_pem(pem)
-            .map(|key| p256::EncodedPoint::from(key).as_bytes().to_vec()),
+            .map(|key| key.to_sec1_point(false).as_bytes().to_vec()),
         "ecdsa-p384" => p384::PublicKey::from_public_key_pem(pem)
-            .map(|key| p384::EncodedPoint::from(key).as_bytes().to_vec()),
+            .map(|key| key.to_sec1_point(false).as_bytes().to_vec()),
         "ecdsa-p521" => p521::PublicKey::from_public_key_pem(pem)
-            .map(|key| p521::EncodedPoint::from(key).as_bytes().to_vec()),
+            .map(|key| key.to_sec1_point(false).as_bytes().to_vec()),
         other => return Err(format!("unexpected key type {other}")),
     }
     .map_err(|err| format!("invalid {key_type} public key: {err}"))?;
@@ -114,14 +114,12 @@ fn public_key(key_type: &str, public_key: &str) -> Result<KeyData, String> {
         }
         "ecdsa-p256" | "ecdsa-p384" | "ecdsa-p521" => ec_key(public_key, key_type),
         "rsa-2048" | "rsa-3072" | "rsa-4096" => {
-            use rsa::{pkcs8::DecodePublicKey, traits::PublicKeyParts};
-            let key = rsa::RsaPublicKey::from_public_key_pem(public_key)
+            use rsa::pkcs8::DecodePublicKey;
+            let key = rsa::PublicKey::from_public_key_pem(public_key)
                 .map_err(|err| format!("invalid RSA public key: {err}"))?;
-            let mpint = |n: &rsa::BigUint| ssh_key::Mpint::from_positive_bytes(&n.to_bytes_be());
-            Ok(KeyData::Rsa(RsaPublicKey {
-                e: mpint(key.e()).map_err(|err| err.to_string())?,
-                n: mpint(key.n()).map_err(|err| err.to_string())?,
-            }))
+            RsaPublicKey::try_from(&key)
+                .map(KeyData::Rsa)
+                .map_err(|err| format!("invalid RSA public key: {err}"))
         }
         other => Err(format!(
             "transit key type {other} can't be used as an SSH CA key"
@@ -344,7 +342,7 @@ mod tests {
             unreachable!()
         };
         let private = ssh_casign_ca::encoding::rsa_private_key(keypair).unwrap();
-        let pem = rsa::RsaPublicKey::from(&private)
+        let pem = rsa::PublicKey::from(&private)
             .to_public_key_pem(Default::default())
             .unwrap();
         assert_eq!(

@@ -35,9 +35,9 @@ deploy/gcp-cloud-run/build.sh
 ```
 
 TLS for outgoing connections (IdP, Vault, Key Vault) is a feature too: `tls-native`
-(default; the platform's TLS stack and certificate store) or `tls-rustls` (rustls with
-the OS certificate store plus built-in Mozilla roots, for static builds). One of them
-is required.
+(default; the platform's TLS stack and certificate store) or `tls-rustls` (rustls,
+verifying with the OS certificate store, for static builds; the images this project
+builds all have a CA bundle). One of them is required.
 
 Signature algorithms per backend
 --------------------------------

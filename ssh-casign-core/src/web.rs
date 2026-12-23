@@ -2,6 +2,7 @@ use crate::config::Config;
 
 pub(crate) mod discovery;
 pub(crate) mod health;
+mod jwks;
 pub(crate) mod oidc;
 pub(crate) mod revoke;
 pub(crate) mod sign_key;

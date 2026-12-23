@@ -20,8 +20,8 @@ store-s3 = ["dep:ssh-casign-ca-aws"]
 store-gcs = ["dep:ssh-casign-ca-gcp"]
 store-azure-blob = ["dep:ssh-casign-ca-azure"]
 # TLS for outgoing HTTPS (IdP, Vault, cloud KMS), for all crates: the
-# platform's TLS stack, or rustls (with the OS certificate store and built-in
-# Mozilla roots) for static builds, e.g. for serverless platforms.
+# platform's TLS stack, or rustls (verifying with the OS certificate store) for
+# static builds, e.g. for serverless platforms.
 tls-native = [
   "reqwest/native-tls",
   "ssh-casign-ca-aws?/native-tls",
@@ -31,8 +31,7 @@ tls-native = [
   "ssh-casign-ca-vault?/native-tls",
 ]
 tls-rustls = [
-  "reqwest/rustls-tls-native-roots",
-  "reqwest/rustls-tls-webpki-roots",
+  "reqwest/rustls",
   "ssh-casign-ca-aws?/rustls",
   "ssh-casign-ca-barbican?/rustls",
   "ssh-casign-ca-azure?/rustls",
@@ -41,11 +40,11 @@ tls-rustls = [
 ]
 
 [dependencies]
-reqwest = { version = "0.11.13", default-features = false }
+reqwest = { version = "0.13.5", default-features = false }
 ssh-casign-ca = { path = "../ssh-casign-ca" }
 ssh-casign-core = { path = "../ssh-casign-core" }
 tokio = { version = "1.41.1", features = ["full"] }
-toml = "0.8.19"
+toml = "1.1"
 tracing = "0.1.40"
 tracing-subscriber = { version = "0.3.18", features = ["env-filter"] }
 

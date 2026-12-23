@@ -25,7 +25,7 @@ use cryptoki::{
     types::AuthPin,
 };
 use serde::Deserialize;
-use ssh_key::public::{EcdsaPublicKey, Ed25519PublicKey, KeyData, RsaPublicKey};
+use ssh_key::public::{EcdsaPublicKey, Ed25519PublicKey, KeyData};
 
 use ssh_casign_ca::{encoding, Backend, BackendError, BoxFuture, SignatureAlgorithm};
 
@@ -291,13 +291,7 @@ impl Config {
         let (public_key, algorithms) = if key_type == KeyType::RSA {
             let n = bytes(attribute(session, public, AttributeType::Modulus)?)?;
             let e = bytes(attribute(session, public, AttributeType::PublicExponent)?)?;
-            let mpint = |value: &[u8]| {
-                ssh_key::Mpint::from_positive_bytes(value).map_err(|err| err.to_string())
-            };
-            let key = KeyData::Rsa(RsaPublicKey {
-                e: mpint(&e)?,
-                n: mpint(&n)?,
-            });
+            let key = ssh_casign_ca::encoding::rsa_public_key(&e, &n)?;
             let algorithms = if has(MechanismType::RSA_PKCS) {
                 vec![
                     SignatureAlgorithm::RsaSha512,

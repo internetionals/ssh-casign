@@ -17,7 +17,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use base64ct::{Base64, Encoding as _};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
 use ssh_casign_store::{check_key, BoxFuture, Object, Precondition, Store, StoreError};

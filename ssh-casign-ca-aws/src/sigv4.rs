@@ -1,7 +1,7 @@
 //! AWS Signature Version 4: [`sign`] for KMS's JSON POST requests to `/`,
 //! [`sign_request`] for any request (S3).
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use std::time::SystemTime;
 

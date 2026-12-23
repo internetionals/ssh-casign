@@ -41,7 +41,7 @@ The revocation file
 
 ```toml
 [[revoked]]
-serial = "16361417745147627987"     # quoted: TOML integers stop at 9223372036854775807
+serial = "16361417745147627987"     # quoted: other TOML tools stop at 9223372036854775807
 authority = "users"
 reason = "laptop stolen"            # reason, revoked_at, revoked_by: for people only
 revoked_at = 2026-11-14

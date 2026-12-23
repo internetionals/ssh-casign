@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 
 use color_eyre::eyre::{bail, WrapErr};
-use rand::RngCore;
+use rand::TryRng as _;
 use ssh_casign_proto::CertType;
 use ssh_key::{
     certificate::CertType as SshCertType, private::Ed25519Keypair, public::KeyData, PublicKey,
@@ -193,7 +193,9 @@ fn reuse_key_file(
 
 fn login_ephemeral(args: &Args, target: &super::Target) -> Result<Certificate> {
     let mut seed = Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng.fill_bytes(seed.as_mut());
+    rand::rngs::SysRng
+        .try_fill_bytes(seed.as_mut())
+        .map_err(|err| color_eyre::eyre::eyre!("no randomness from the OS: {err}"))?;
     let keypair = Ed25519Keypair::from_seed(&seed);
     let public_key = PublicKey::new(KeyData::Ed25519(keypair.public), "");
 

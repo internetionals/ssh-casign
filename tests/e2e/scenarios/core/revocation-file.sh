@@ -62,5 +62,5 @@ check_eq "a broken file is reported once" 1 "$(grep -c 'not reloaded' "$T/servic
 check_fail "and the previous list stays in force" 'This key is revoked' client cert -o - "$T/id_b.pub"
 printf '[[revoked]]\nserial = 16361417745147627987\nauthority = "users"\n' > "$T/revocations.toml"
 sleep 2.5
-check_out "an unquoted large serial explains itself" 'must be quoted' cat "$T/service.log"
+check_out "an unquoted serial above 2^63 works too" 'reloaded 1 revocation' cat "$T/service.log"
 finish

@@ -168,7 +168,16 @@ its own credentials don't work), and `/healthz` for restarts.
 The token must be a JWT signed by a key in the IdP's JWKS. It must contain `exp`, `iss`
 and `aud`. `iss` must equal `oidc_provider.issuer`, and `aud` must contain one of
 `oidc_provider.audience` (default: the `client_id`, which is what ID tokens carry).
-`nbf` is checked when present.
+`nbf` is checked when present. `exp` and `nbf` allow 60 seconds of clock difference.
+
+The signing keys come from the `jwks_uri` of the issuer's discovery document. They are
+fetched at startup (an issuer that can't be reached then stops the service), kept for
+the JWKS response's `Cache-Control: max-age` (5 minutes without one; at least a minute,
+at most a day), and fetched again for a token with an unknown key ID, at most every 10
+seconds. If fetching fails, the known keys stay in use for up to a day. Keys without
+`alg` (Microsoft Entra ID) are used with the token's algorithm if it fits the key
+type. Accepted algorithms: RS256/384/512, PS256/384/512, ES256, ES384 and EdDSA;
+shared secrets (HS256 and the like) are not.
 
 Machine identities (client credentials, GitHub Actions, Google and Azure workload
 identity, Kubernetes) can come from further issuers, `[issuers.<name>]`, each with its

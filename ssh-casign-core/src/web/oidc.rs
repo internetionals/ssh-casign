@@ -10,18 +10,13 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use super::jwks::Validator;
 use axum::{
     extract::{FromRef, FromRequestParts},
     http::{header, request::Parts, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    RequestPartsExt,
-};
-use axum_extra::{
-    headers::{authorization::Bearer, Authorization},
-    TypedHeader,
 };
 use base64ct::{Base64UrlUnpadded, Encoding as _};
-use oidc_jwt_validator::Validator;
 use serde::Deserialize;
 
 use super::state::AppState;
@@ -116,27 +111,6 @@ pub(crate) struct TrustedIssuer {
     validator: Validator,
 }
 
-async fn validator(issuer: &str, audience: &[String]) -> Result<Validator, String> {
-    let http_client = reqwest::ClientBuilder::new()
-        .build()
-        .map_err(|err| err.to_string())?;
-    let mut validation_settings = oidc_jwt_validator::ValidationSettings::new();
-    // Without listing them as required, `iss` and `aud` are only checked
-    // when the token happens to contain them.
-    validation_settings.set_required_spec_claims(&["exp", "iss", "aud"]);
-    validation_settings.validate_nbf = true;
-    validation_settings.set_issuer(&[issuer]);
-    validation_settings.set_audience(audience);
-    Validator::new(
-        issuer,
-        http_client,
-        oidc_jwt_validator::cache::Strategy::Automatic,
-        validation_settings,
-    )
-    .await
-    .map_err(|err| format!("OpenID Connect provider {issuer}: {err}"))
-}
-
 /// All trusted issuers, `[oidc_provider]` first.
 pub(crate) struct Issuers(Vec<TrustedIssuer>);
 
@@ -154,7 +128,7 @@ impl Issuers {
             issuer: primary.issuer.clone(),
             id_claim: primary.id_claim.clone(),
             token_policy: primary.token_policy,
-            validator: validator(&primary.issuer, &audience).await?,
+            validator: Validator::new(&primary.issuer, &audience).await?,
         }];
         for (name, config) in extra {
             if name == PRIMARY_ISSUER {
@@ -171,7 +145,7 @@ impl Issuers {
                 issuer: config.issuer.clone(),
                 id_claim: config.id_claim.clone(),
                 token_policy: config.token_policy,
-                validator: validator(&config.issuer, &config.audience)
+                validator: Validator::new(&config.issuer, &config.audience)
                     .await
                     .map_err(|err| format!("issuers.{name}: {err}"))?,
             });
@@ -196,8 +170,8 @@ impl Issuers {
         let mut last_error = None;
         for issuer in self.0.iter().filter(|issuer| issuer.issuer == iss) {
             match issuer.validator.validate::<TokenClaims>(token).await {
-                Ok(data) => return Ok((issuer, data.claims)),
-                Err(err) => last_error = Some(err.to_string()),
+                Ok(claims) => return Ok((issuer, claims)),
+                Err(err) => last_error = Some(err),
             }
         }
         Err(last_error.unwrap_or_else(|| format!("issuer {iss} is not trusted")))
@@ -274,7 +248,6 @@ impl IntoResponse for AuthError {
     }
 }
 
-#[axum::async_trait]
 impl<S> FromRequestParts<S> for Authenticated
 where
     Arc<AppState>: FromRef<S>,
@@ -283,12 +256,10 @@ where
     type Rejection = AuthError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let TypedHeader(Authorization(bearer)) = parts
-            .extract::<TypedHeader<Authorization<Bearer>>>()
-            .await
-            .map_err(|err| AuthError::InvalidToken(err.to_string()))?;
         let state = Arc::<AppState>::from_ref(state);
-        authenticate(&state, bearer.token()).await
+        optional_authentication(&state, &parts.headers)
+            .await?
+            .ok_or_else(|| AuthError::InvalidToken("no Authorization header".into()))
     }
 }
 
@@ -325,13 +296,16 @@ pub(super) async fn optional_authentication(
     let token = value
         .to_str()
         .ok()
-        .and_then(|value| {
-            value
-                .strip_prefix("Bearer ")
-                .or_else(|| value.strip_prefix("bearer "))
-        })
+        .and_then(bearer_token)
         .ok_or_else(|| AuthError::InvalidToken("expected a Bearer token".into()))?;
-    authenticate(state, token.trim()).await.map(Some)
+    authenticate(state, token).await.map(Some)
+}
+
+/// The token of a `Bearer` credential (the scheme is case-insensitive).
+fn bearer_token(value: &str) -> Option<&str> {
+    let (scheme, token) = value.trim().split_once(' ')?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
 #[cfg(test)]
@@ -344,6 +318,15 @@ mod tests {
             Base64UrlUnpadded::encode_string(br#"{"alg":"RS256"}"#),
             Base64UrlUnpadded::encode_string(payload.as_bytes())
         )
+    }
+
+    #[test]
+    fn bearer_tokens() {
+        assert_eq!(bearer_token("Bearer abc.def"), Some("abc.def"));
+        assert_eq!(bearer_token("bEaReR   abc "), Some("abc"));
+        assert_eq!(bearer_token("Basic dXNlcjpwYXNz"), None);
+        assert_eq!(bearer_token("Bearer "), None);
+        assert_eq!(bearer_token("Bearer"), None);
     }
 
     #[test]

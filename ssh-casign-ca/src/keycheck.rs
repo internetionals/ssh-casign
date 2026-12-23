@@ -108,8 +108,8 @@ fn fermat(n: &BigUint) -> bool {
 }
 
 fn check_rsa(key: &ssh_key::public::RsaPublicKey) -> Result<(), Weakness> {
-    let n = BigUint::from_bytes_be(key.n.as_positive_bytes().unwrap_or_default());
-    let e = BigUint::from_bytes_be(key.e.as_positive_bytes().unwrap_or_default());
+    let n = BigUint::from_bytes_be(key.n().as_bytes());
+    let e = BigUint::from_bytes_be(key.e().as_bytes());
     if e.is_zero() || e.is_one() || (&e % 2u32).is_zero() {
         return Err(Weakness::Exponent(e.to_string()));
     }
@@ -317,10 +317,13 @@ mod tests {
     use num_bigint_dig::prime::probably_prime;
 
     fn rsa(n: &BigUint, e: u32) -> KeyData {
-        KeyData::Rsa(ssh_key::public::RsaPublicKey {
-            e: ssh_key::Mpint::from_positive_bytes(&BigUint::from(e).to_bytes_be()).unwrap(),
-            n: ssh_key::Mpint::from_positive_bytes(&n.to_bytes_be()).unwrap(),
-        })
+        KeyData::Rsa(
+            ssh_key::public::RsaPublicKey::new(
+                ssh_key::Mpint::from_bytes(&BigUint::from(e).to_bytes_be()).unwrap(),
+                ssh_key::Mpint::from_bytes(&n.to_bytes_be()).unwrap(),
+            )
+            .unwrap(),
+        )
     }
 
     /// A deterministic pseudo-random number of `bits` bits.
