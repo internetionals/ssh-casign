@@ -140,6 +140,7 @@ Settings, all optional:
 | `RELEASE`        | `v0.3.0`           | published binary to deploy; `source` builds this tree    |
 | `CLIENT_ID`      | (create one)       | use an existing app registration instead                 |
 | `APP_NAME`       | `ssh-casign`       | display name of the app registration                     |
+| `ADOPT`          |                    | `yes`: take over an existing, untagged registration      |
 | `KEY_ADMIN`      | you                | object ID for Key Vault Crypto Officer; `none`: nobody   |
 | `PARAMS`         |                    | extra `main.bicep` parameters, e.g. `serverId=azure-weu` |
 
@@ -345,9 +346,21 @@ Troubleshooting
 | `AADSTS50105` at sign-in                          | the user has no app role: `entra-app.sh assign`                        |
 | `AADSTS65001` (consent)                           | admin consent missing: grant it in Enterprise applications             |
 | `AADSTS7000218` (client secret required)          | public client flows off: run `entra-app.sh` again                      |
+| `AADSTS50146` (signing key)                       | the app has custom claims: use a new registration                      |
+| "exists, but this script didn't create it"        | see "An existing registration" below                                   |
 | `AADSTS50011` (redirect URI mismatch)             | redirect `http://localhost/callback` missing on the app registration   |
 | 403 "no profile matched"                          | token has no `roles` claim: role assigned after sign-in? `logout`      |
 | `src=127.0.0.1` in the audit log                  | Flex sends no `X-Forwarded-For`: a finding; report it                  |
+
+### An existing registration
+
+`entra-app.sh` tags the registrations it creates (`ssh-casign-deploy`) and refuses to
+change an untagged one with the same name: such a registration may have settings of
+its own. Custom claims, for example (Enterprise applications → Single sign-on →
+Attributes & Claims), make Entra refuse to issue tokens with `AADSTS50146` unless the
+app has a signing key of its own, and the service can't use such a key (its JWKS
+needs an `appid` parameter). Pick another `APP_NAME` for a clean registration, or set
+`ADOPT=yes` once you have checked the existing one.
 
 Cleaning up
 -----------

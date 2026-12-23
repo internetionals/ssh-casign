@@ -6,6 +6,14 @@
 #                                       give a user (UPN or object ID) an app role:
 #                                       ssh-user or ssh-admin
 #   env:   APP_NAME  display name of the app registration (default ssh-casign)
+#          ADOPT     "yes": take over an existing registration of that name that
+#                    this script didn't create (it is tagged from then on)
+#
+# The script tags the registrations it creates (ssh-casign-deploy) and only
+# ever changes tagged ones: another registration that happens to have the same
+# name may carry settings of its own that break sign-in. Custom claims, for
+# example ("Attributes & Claims"), make Entra refuse to issue tokens
+# (AADSTS50146) unless the app has a signing key of its own.
 #
 # The registration is a public client: device flow ("Allow public client
 # flows") and the browser flow with a loopback redirect (http://localhost,
@@ -19,11 +27,42 @@
 set -eu
 APP_NAME="${APP_NAME:-ssh-casign}"
 GRAPH=00000003-0000-0000-c000-000000000000
+TAG=ssh-casign-deploy
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# The client ID of the registration named APP_NAME, if there is one. Refuses
+# more than one, and (unless ADOPT=yes) one without the tag.
 app_id() {
-  az ad app list --display-name "$APP_NAME" --query "[0].appId" -o tsv
+  # --display-name matches the start of the name only: compare exactly.
+  found="$(az ad app list --display-name "$APP_NAME" --query "[?displayName=='$APP_NAME'].appId" -o tsv)"
+  case "$(printf '%s' "$found" | grep -c .)" in
+    0) return 0 ;;
+    1) ;;
+    *) echo "several app registrations are named $APP_NAME; set APP_NAME to another name" >&2
+       exit 1 ;;
+  esac
+  if [ -z "$(az ad app show --id "$found" --query "tags[?@=='$TAG'] | [0]" -o tsv)" ] &&
+     [ "${ADOPT:-}" != yes ]; then
+    cat >&2 <<MESSAGE
+app registration $APP_NAME ($found) exists, but this script didn't create it.
+It may have settings of its own that break sign-in. Either:
+  - choose another name:      APP_NAME=ssh-casign-trial $0
+  - or take it over anyway:   ADOPT=yes $0   (check it for custom claims first)
+MESSAGE
+    exit 1
+  fi
+  echo "$found"
+}
+
+# Add the tag to the registration, keeping any other tags.
+tag() {
+  existing="$(az ad app show --id "$1" --query "tags" -o tsv)"
+  if printf '%s\n' "$existing" | grep -qx "$TAG"; then return 0; fi
+  tags="$(printf '%s\n%s\n' "$existing" "$TAG" | grep . | sed 's/.*/"&"/' | paste -sd, -)"
+  object="$(az ad app show --id "$1" --query id -o tsv)"
+  az rest --method PATCH --uri "https://graph.microsoft.com/v1.0/applications/$object" \
+    --headers "Content-Type=application/json" --body "{\"tags\":[$tags]}"
 }
 
 # The ID of an existing app role, so updates keep it (role assignments refer
@@ -79,6 +118,7 @@ EOF
   else
     echo "updating app registration $APP_NAME ($APP_ID)" >&2
   fi
+  tag "$APP_ID"   # new or adopted; nothing to do if already tagged
   az ad app update --id "$APP_ID" \
     --is-fallback-public-client true \
     --public-client-redirect-uris "http://localhost/callback" \
