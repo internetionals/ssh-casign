@@ -151,7 +151,12 @@ pub(crate) fn add_certificate(
     let reply = roundtrip(&message)?;
     match reply[0] {
         SSH_AGENT_SUCCESS => Ok(()),
-        SSH_AGENT_FAILURE => bail!("ssh-agent refused the key and certificate"),
+        SSH_AGENT_FAILURE => bail!(
+            "ssh-agent refused the key and certificate\n\
+             Some agents only offer keys of their own and accept none (Secretive, \
+             1Password, ...). Point SSH_AUTH_SOCK at an OpenSSH ssh-agent for login, \
+             or use `cert` to write the certificate next to a key file."
+        ),
         other => bail!("Unexpected reply from ssh-agent (message type {other})"),
     }
 }
