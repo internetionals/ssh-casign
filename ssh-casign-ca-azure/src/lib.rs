@@ -16,7 +16,7 @@ use std::{path::PathBuf, time::Duration};
 
 use base64ct::{Base64UrlUnpadded, Encoding as _};
 use serde::Deserialize;
-use ssh_key::public::{EcdsaPublicKey, KeyData, RsaPublicKey};
+use ssh_key::public::{EcdsaPublicKey, KeyData};
 
 use ssh_casign_ca::{encoding, Backend, BackendError, BoxFuture, SignatureAlgorithm};
 
@@ -115,15 +115,12 @@ fn public_key(jwk: &Jwk) -> Result<(KeyData, Vec<SignatureAlgorithm>), String> {
             Ok((KeyData::Ecdsa(key), vec![algorithm]))
         }
         "RSA" | "RSA-HSM" => {
-            let mpint = |bytes: Vec<u8>| {
-                ssh_key::Mpint::from_positive_bytes(&bytes).map_err(|err| err.to_string())
-            };
-            let key = RsaPublicKey {
-                e: mpint(field(&jwk.e, "e")?)?,
-                n: mpint(field(&jwk.n, "n")?)?,
-            };
+            let key = ssh_casign_ca::encoding::rsa_public_key(
+                &field(&jwk.e, "e")?,
+                &field(&jwk.n, "n")?,
+            )?;
             Ok((
-                KeyData::Rsa(key),
+                key,
                 vec![SignatureAlgorithm::RsaSha512, SignatureAlgorithm::RsaSha256],
             ))
         }

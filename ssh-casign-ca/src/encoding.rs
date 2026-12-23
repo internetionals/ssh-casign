@@ -90,28 +90,17 @@ pub fn ecdsa_signature_from_der(der: &[u8]) -> Result<Vec<u8>, String> {
     Ok(ecdsa_signature(r, s))
 }
 
+/// An RSA public key from its exponent and modulus (unsigned big endian).
+pub fn rsa_public_key(e: &[u8], n: &[u8]) -> Result<ssh_key::public::KeyData, String> {
+    let mpint = |value: &[u8]| ssh_key::Mpint::from_bytes(value).map_err(|err| err.to_string());
+    ssh_key::public::RsaPublicKey::new(mpint(e)?, mpint(n)?)
+        .map(ssh_key::public::KeyData::Rsa)
+        .map_err(|err| format!("invalid RSA key: {err}"))
+}
+
 /// The `rsa` crate's private key for an ssh-key RSA keypair.
-///
-/// Not `rsa::RsaPrivateKey::try_from(keypair)`: ssh-key 0.6.7 passes the
-/// prime `p` twice instead of `p` and `q` there, which the `rsa` crate (since
-/// it validates keys in `from_components`) rejects. That also breaks
-/// ssh-key's own RSA signing, so backends sign RSA with this key instead.
-pub fn rsa_private_key(
-    keypair: &ssh_key::private::RsaKeypair,
-) -> Result<rsa::RsaPrivateKey, String> {
-    let uint = |mpint: &ssh_key::Mpint| {
-        mpint
-            .as_positive_bytes()
-            .map(rsa::BigUint::from_bytes_be)
-            .ok_or_else(|| "invalid RSA key".to_string())
-    };
-    rsa::RsaPrivateKey::from_components(
-        uint(&keypair.public.n)?,
-        uint(&keypair.public.e)?,
-        uint(&keypair.private.d)?,
-        vec![uint(&keypair.private.p)?, uint(&keypair.private.q)?],
-    )
-    .map_err(|err| format!("invalid RSA key: {err}"))
+pub fn rsa_private_key(keypair: &ssh_key::private::RsaKeypair) -> Result<rsa::PrivateKey, String> {
+    rsa::PrivateKey::try_from(keypair).map_err(|err| format!("invalid RSA key: {err}"))
 }
 
 /// The digest an ECDSA or RSA signature algorithm signs.

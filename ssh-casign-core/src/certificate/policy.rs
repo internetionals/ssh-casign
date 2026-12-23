@@ -56,9 +56,9 @@ pub(crate) const DEFAULT_MIN_RSA_BITS: u32 = 2048;
 
 /// Size of an RSA public key's modulus in bits.
 fn rsa_bits(key: &ssh_key::public::RsaPublicKey) -> u32 {
-    match key.n.as_positive_bytes() {
-        Some([first, rest @ ..]) => rest.len() as u32 * 8 + (8 - first.leading_zeros()),
-        _ => 0,
+    match key.n().as_bytes() {
+        [first, rest @ ..] => rest.len() as u32 * 8 + (8 - first.leading_zeros()),
+        [] => 0,
     }
 }
 
@@ -1214,10 +1214,7 @@ mod tests {
                 let mut n = vec![0xff_u8; bits / 8];
                 n[bits / 8 - 1] |= 1;
                 PublicKey::new(
-                    KeyData::Rsa(ssh_key::public::RsaPublicKey {
-                        e: ssh_key::Mpint::from_positive_bytes(&[1, 0, 1]).unwrap(),
-                        n: ssh_key::Mpint::from_positive_bytes(&n).unwrap(),
-                    }),
+                    ssh_casign_ca::encoding::rsa_public_key(&[1, 0, 1], &n).unwrap(),
                     "",
                 )
             }

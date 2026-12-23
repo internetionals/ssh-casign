@@ -206,14 +206,8 @@ fn verify_ssh_rsa(ca_key: &KeyData, tbs: &[u8], signature: &[u8]) -> Result<(), 
             "ssh-rsa signature by a non-RSA key".into(),
         ));
     };
-    let uint = |mpint: &ssh_key::Mpint| {
-        mpint
-            .as_positive_bytes()
-            .map(rsa::BigUint::from_bytes_be)
-            .ok_or_else(|| SignError::Verification("invalid RSA public key".into()))
-    };
-    let public = rsa::RsaPublicKey::new(uint(&key.n)?, uint(&key.e)?)
-        .map_err(|err| SignError::Verification(err.to_string()))?;
+    let public = rsa::PublicKey::try_from(key)
+        .map_err(|err| SignError::Verification(format!("invalid RSA public key: {err}")))?;
     let signature = rsa::pkcs1v15::Signature::try_from(signature)
         .map_err(|err| SignError::Verification(err.to_string()))?;
     rsa::pkcs1v15::VerifyingKey::<sha1::Sha1>::new(public)

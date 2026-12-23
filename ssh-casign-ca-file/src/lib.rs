@@ -38,7 +38,7 @@ pub fn load(config: toml::Table) -> BoxFuture<'static, Result<Box<dyn Backend>, 
 pub struct FileKey {
     path: PathBuf,
     key: PrivateKey,
-    rsa: Option<rsa::RsaPrivateKey>,
+    rsa: Option<rsa::PrivateKey>,
 }
 
 impl FileKey {
@@ -139,7 +139,7 @@ mod tests {
         let ecdsa = FileKey::new(
             "test".into(),
             PrivateKey::random(
-                &mut rand::rngs::OsRng,
+                &mut rand::rng(),
                 ssh_key::Algorithm::Ecdsa {
                     curve: ssh_key::EcdsaCurve::NistP384,
                 },

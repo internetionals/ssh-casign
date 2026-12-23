@@ -16,7 +16,6 @@ use std::{process::Stdio, time::Duration};
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use color_eyre::eyre::{bail, eyre, WrapErr};
-use rand::RngCore;
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -40,7 +39,7 @@ const BROWSER_ENV: &str = "BROWSER";
 
 fn random_token(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
-    rand::thread_rng().fill_bytes(&mut buf);
+    rand::fill(&mut buf[..]);
     Base64UrlUnpadded::encode_string(&buf)
 }
 

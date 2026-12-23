@@ -112,7 +112,7 @@ enum SubjectSource {
 enum Source {
     ServiceAccount {
         email: String,
-        key: Box<rsa::RsaPrivateKey>,
+        key: Box<rsa::PrivateKey>,
         key_id: Option<String>,
         token_uri: String,
     },
@@ -162,7 +162,7 @@ fn load_key_file(path: &Path) -> Result<(Source, String), String> {
             token_uri,
         } => {
             use rsa::pkcs8::DecodePrivateKey;
-            let key = rsa::RsaPrivateKey::from_pkcs8_pem(&private_key)
+            let key = rsa::PrivateKey::from_pkcs8_pem(&private_key)
                 .map_err(|err| format!("{}: invalid private key: {err}", path.display()))?;
             let description = format!("service account {client_email}");
             (
@@ -248,7 +248,7 @@ fn load_key_file(path: &Path) -> Result<(Source, String), String> {
 fn service_account_assertion(
     scope: &str,
     email: &str,
-    key: &rsa::RsaPrivateKey,
+    key: &rsa::PrivateKey,
     key_id: Option<&str>,
     token_uri: &str,
     now: u64,
@@ -567,7 +567,7 @@ mod tests {
             Base64UrlUnpadded::decode_vec(parts[2]).unwrap().as_slice(),
         )
         .unwrap();
-        rsa::pkcs1v15::VerifyingKey::<sha2::Sha256>::new(rsa::RsaPublicKey::from(&private))
+        rsa::pkcs1v15::VerifyingKey::<sha2::Sha256>::new(rsa::PublicKey::from(&private))
             .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)
             .unwrap();
     }

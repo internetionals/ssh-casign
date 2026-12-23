@@ -149,29 +149,25 @@ fn public_key(kms_algorithm: &str, pem: &str) -> Result<KeyData, String> {
     }
     if kms_algorithm.starts_with("EC_SIGN_P256") || kms_algorithm.starts_with("EC_SIGN_P384") {
         let point = if kms_algorithm.starts_with("EC_SIGN_P256") {
-            use p256::pkcs8::DecodePublicKey;
+            use p256::{elliptic_curve::sec1::ToSec1Point, pkcs8::DecodePublicKey};
             p256::PublicKey::from_public_key_pem(pem)
-                .map(|key| p256::EncodedPoint::from(key).as_bytes().to_vec())
+                .map(|key| key.to_sec1_point(false).as_bytes().to_vec())
                 .map_err(|err| invalid(&err))?
         } else {
-            use p384::pkcs8::DecodePublicKey;
+            use p384::{elliptic_curve::sec1::ToSec1Point, pkcs8::DecodePublicKey};
             p384::PublicKey::from_public_key_pem(pem)
-                .map(|key| p384::EncodedPoint::from(key).as_bytes().to_vec())
+                .map(|key| key.to_sec1_point(false).as_bytes().to_vec())
                 .map_err(|err| invalid(&err))?
         };
         return EcdsaPublicKey::from_sec1_bytes(&point)
             .map(KeyData::Ecdsa)
             .map_err(|err| invalid(&err));
     }
-    use rsa::{pkcs8::DecodePublicKey, traits::PublicKeyParts};
-    let key = rsa::RsaPublicKey::from_public_key_pem(pem).map_err(|err| invalid(&err))?;
-    let mpint = |n: &rsa::BigUint| {
-        ssh_key::Mpint::from_positive_bytes(&n.to_bytes_be()).map_err(|err| invalid(&err))
-    };
-    Ok(KeyData::Rsa(RsaPublicKey {
-        e: mpint(key.e())?,
-        n: mpint(key.n())?,
-    }))
+    use rsa::pkcs8::DecodePublicKey;
+    let key = rsa::PublicKey::from_public_key_pem(pem).map_err(|err| invalid(&err))?;
+    RsaPublicKey::try_from(&key)
+        .map(KeyData::Rsa)
+        .map_err(|err| invalid(&err))
 }
 
 impl Config {
@@ -379,7 +375,7 @@ mod tests {
             unreachable!()
         };
         let private = encoding::rsa_private_key(keypair).unwrap();
-        let pem = rsa::RsaPublicKey::from(&private)
+        let pem = rsa::PublicKey::from(&private)
             .to_public_key_pem(Default::default())
             .unwrap();
         assert_eq!(

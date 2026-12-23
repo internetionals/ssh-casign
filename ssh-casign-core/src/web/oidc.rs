@@ -15,11 +15,6 @@ use axum::{
     extract::{FromRef, FromRequestParts},
     http::{header, request::Parts, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    RequestPartsExt,
-};
-use axum_extra::{
-    headers::{authorization::Bearer, Authorization},
-    TypedHeader,
 };
 use base64ct::{Base64UrlUnpadded, Encoding as _};
 use serde::Deserialize;
@@ -261,12 +256,10 @@ where
     type Rejection = AuthError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let TypedHeader(Authorization(bearer)) = parts
-            .extract::<TypedHeader<Authorization<Bearer>>>()
-            .await
-            .map_err(|err| AuthError::InvalidToken(err.to_string()))?;
         let state = Arc::<AppState>::from_ref(state);
-        authenticate(&state, bearer.token()).await
+        optional_authentication(&state, &parts.headers)
+            .await?
+            .ok_or_else(|| AuthError::InvalidToken("no Authorization header".into()))
     }
 }
 
@@ -303,13 +296,16 @@ pub(super) async fn optional_authentication(
     let token = value
         .to_str()
         .ok()
-        .and_then(|value| {
-            value
-                .strip_prefix("Bearer ")
-                .or_else(|| value.strip_prefix("bearer "))
-        })
+        .and_then(bearer_token)
         .ok_or_else(|| AuthError::InvalidToken("expected a Bearer token".into()))?;
-    authenticate(state, token.trim()).await.map(Some)
+    authenticate(state, token).await.map(Some)
+}
+
+/// The token of a `Bearer` credential (the scheme is case-insensitive).
+fn bearer_token(value: &str) -> Option<&str> {
+    let (scheme, token) = value.trim().split_once(' ')?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
 #[cfg(test)]
@@ -322,6 +318,15 @@ mod tests {
             Base64UrlUnpadded::encode_string(br#"{"alg":"RS256"}"#),
             Base64UrlUnpadded::encode_string(payload.as_bytes())
         )
+    }
+
+    #[test]
+    fn bearer_tokens() {
+        assert_eq!(bearer_token("Bearer abc.def"), Some("abc.def"));
+        assert_eq!(bearer_token("bEaReR   abc "), Some("abc"));
+        assert_eq!(bearer_token("Basic dXNlcjpwYXNz"), None);
+        assert_eq!(bearer_token("Bearer "), None);
+        assert_eq!(bearer_token("Bearer"), None);
     }
 
     #[test]
