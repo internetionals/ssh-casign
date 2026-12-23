@@ -170,7 +170,6 @@ fake-gcs-server, Lowkey Vault, SoftHSM, the mocks and `sshd`, run with one comma
   key generated in memory).
 - **Loopback redirect** uses `localhost`, not the `127.0.0.1` RFC 8252 prefers (Dex and
   Azure need `localhost`); a profile option could switch it.
-- **The client enables ssh-key's `dsa` feature,** which it doesn't need.
 - **Discovery** could hint which sign-in methods the IdP client allows.
 - **Reuse and back-dating:** `login` reuses a certificate while half of
   `valid_before - valid_after` is left, and that span includes the back-dating. For
@@ -190,11 +189,12 @@ defaults and limits, the discovery endpoint, both interactive sign-in flows,
 audit log, several CAs per profile and CA signature algorithms, the CA backends and
 serverless packages, the crate split, proxy support, host certificates, revocation (file,
 then API with shared storage), the signed trust statement, weak key checks, Vault and
-GCP federation logins, Barbican, the end-to-end suite, back-dating and the health
-endpoints.
+GCP federation logins, Barbican, the end-to-end suite, back-dating, the health
+endpoints, and the move to the current major version of every dependency (with token
+validation on `jsonwebtoken` directly, replacing the unmaintained
+`oidc-jwt-validator`).
 
-Two upstream problems are worked around: ssh-key 0.6.7 converts RSA keys for the `rsa`
-crate with the prime `p` twice (the service uses its own conversion,
-`ssh-casign-ca/src/encoding.rs`), and ssh-key can't represent `ssh-rsa` (SHA-1)
+One upstream limitation is worked around: ssh-key can't represent `ssh-rsa` (SHA-1)
 signatures (those certificates are encoded by hand, and the client keeps certificates
-as the bytes it received).
+as the bytes it received). ssh-key 0.7 fixed the RSA key conversion that needed a
+workaround in 0.6.7.
