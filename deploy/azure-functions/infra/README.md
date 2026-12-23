@@ -98,10 +98,18 @@ You need:
     --tag v0.3.0 ssh-casign-client
   ```
 
-Flex Consumption isn't offered in every region. Check yours:
+Flex Consumption isn't offered in every region, and some regions don't accept new
+resources from every subscription (West Europe, for instance: "The selected region is
+currently not accepting new customers"). Check both before you pick a `LOCATION`; the
+validation creates nothing:
 
 ```sh
 az functionapp list-flexconsumption-locations --query "[].name" -o tsv
+az group create -n ssh-casign-trial -l northeurope
+az deployment group validate -g ssh-casign-trial \
+  -f deploy/azure-functions/infra/main.bicep \
+  -p entraClientId=00000000-0000-0000-0000-000000000000 location=northeurope \
+  --query properties.provisioningState -o tsv
 ```
 
 Step 1: sign in to Azure
@@ -128,7 +136,7 @@ Settings, all optional:
 | Variable         | Default            | Meaning                                                  |
 |------------------|--------------------|----------------------------------------------------------|
 | `RESOURCE_GROUP` | `ssh-casign-trial` | created if it doesn't exist                              |
-| `LOCATION`       | `westeurope`       | Azure region                                             |
+| `LOCATION`       | `northeurope`      | Azure region of the resources                            |
 | `RELEASE`        | `v0.3.0`           | published binary to deploy; `source` builds this tree    |
 | `CLIENT_ID`      | (create one)       | use an existing app registration instead                 |
 | `APP_NAME`       | `ssh-casign`       | display name of the app registration                     |
@@ -333,6 +341,7 @@ Troubleshooting
 | `/readyz` 503, `authority:*` failed, log says 403 | role assignment not applied yet: wait a few minutes                    |
 | `/readyz` never answers, host errors in the log   | service didn't start: look for `ssh_casign_service` errors in `traces` |
 | deployment: `FlexConsumption` not available       | region without Flex Consumption; pick another `LOCATION`               |
+| `RequestDisallowedByAzure`, region not accepting  | the region refuses your subscription; pick another `LOCATION`          |
 | `AADSTS50105` at sign-in                          | the user has no app role: `entra-app.sh assign`                        |
 | `AADSTS65001` (consent)                           | admin consent missing: grant it in Enterprise applications             |
 | `AADSTS7000218` (client secret required)          | public client flows off: run `entra-app.sh` again                      |

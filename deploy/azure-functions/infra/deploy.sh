@@ -3,7 +3,8 @@
 #
 #   usage: deploy.sh
 #   env:   RESOURCE_GROUP  resource group (default ssh-casign-trial), created if needed
-#          LOCATION        Azure region (default westeurope)
+#          LOCATION        Azure region of the resources (default northeurope); an
+#                          existing resource group may be in another region
 #          RELEASE         published version to deploy (default v0.3.0); set
 #                          RELEASE=source to build the binary from this tree
 #          CLIENT_ID       client ID of an existing app registration; default:
@@ -17,7 +18,7 @@
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RESOURCE_GROUP="${RESOURCE_GROUP:-ssh-casign-trial}"
-LOCATION="${LOCATION:-westeurope}"
+LOCATION="${LOCATION:-northeurope}"
 RELEASE="${RELEASE:-v0.3.0}"
 
 step() { printf '\n==> %s\n' "$*" >&2; }
@@ -32,14 +33,20 @@ elif [ -z "${KEY_ADMIN:-}" ]; then
   KEY_ADMIN="$(az ad signed-in-user show --query id -o tsv 2>/dev/null || true)"
 fi
 
-step "Resource group $RESOURCE_GROUP ($LOCATION)"
-az group create -n "$RESOURCE_GROUP" -l "$LOCATION" -o none
+step "Resource group $RESOURCE_GROUP"
+# A resource group's own region is only where its metadata lives; the
+# resources go to LOCATION either way.
+if [ "$(az group exists -n "$RESOURCE_GROUP")" = true ]; then
+  echo "exists, in $(az group show -n "$RESOURCE_GROUP" --query location -o tsv)" >&2
+else
+  az group create -n "$RESOURCE_GROUP" -l "$LOCATION" -o none
+fi
 
-step "Infrastructure (main.bicep)"
+step "Infrastructure (main.bicep, $LOCATION)"
 # shellcheck disable=SC2086 # PARAMS is a list of name=value words
 az deployment group create -g "$RESOURCE_GROUP" -n ssh-casign \
   -f "$HERE/main.bicep" -o none \
-  -p entraClientId="$CLIENT_ID" keyAdminPrincipalId="$KEY_ADMIN" ${PARAMS:-}
+  -p location="$LOCATION" entraClientId="$CLIENT_ID" keyAdminPrincipalId="$KEY_ADMIN" ${PARAMS:-}
 output() {
   az deployment group show -g "$RESOURCE_GROUP" -n ssh-casign \
     --query "properties.outputs.$1.value" -o tsv
