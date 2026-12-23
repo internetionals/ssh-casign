@@ -28,34 +28,23 @@ container: natively on an x86-64 machine, otherwise cross-compiled with `cargo-z
 Without `CONFIG`, set the configuration as the app setting `SSH_CASIGN_CONFIG_TOML`
 instead.
 
+To package a published release instead of building, set `RELEASE` (e.g. `v0.3.0`): the
+static binary is downloaded from code.i10s.nl and checked against the release's
+`SHA256SUMS`.
+
 Azure resources
 ---------------
 
-```sh
-RG=ssh-casign; LOC=westeurope; APP=ssh-casign-ca; ST=sshcasignfuncs; KV=ssh-casign-kv
+[infra/](infra/README.md) deploys everything with Bicep and two scripts: an Entra ID app
+registration, Key Vault with the CA keys, Blob Storage for the store, Application
+Insights, and the function app on the Flex Consumption plan, all using the app's
+managed identity. Its README is a step-by-step guide for a first trial.
 
-az group create -n $RG -l $LOC
-az storage account create -n $ST -g $RG -l $LOC --sku Standard_LRS
-az functionapp create -n $APP -g $RG --storage-account $ST \
-  --consumption-plan-location $LOC --os-type Linux \
-  --runtime custom --functions-version 4 --assign-identity '[system]'
-
-az keyvault create -n $KV -g $RG -l $LOC --enable-rbac-authorization true
-az keyvault key create --vault-name $KV -n ssh-ca-ec  --kty EC  --curve P-256 --ops sign verify
-az keyvault key create --vault-name $KV -n ssh-ca-rsa --kty RSA --size 3072   --ops sign verify
-
-# Let the function app's identity read the keys and sign with them.
-az role assignment create --role "Key Vault Crypto User" \
-  --assignee "$(az functionapp identity show -n $APP -g $RG --query principalId -o tsv)" \
-  --scope "$(az keyvault show -n $KV --query id -o tsv)"
-
-az functionapp deployment source config-zip -n $APP -g $RG \
-  --src deploy/azure-functions/dist/ssh-casign-azure-functions.zip
-```
-
-Custom handlers run on the Linux Consumption, Premium and Dedicated plans; check the
-current documentation before using another plan. HSM-protected keys (`EC-HSM`,
-`RSA-HSM`) need a Premium vault or Managed HSM.
+Use Flex Consumption (or Premium/Dedicated) for new apps: custom handlers are supported
+there, and the Linux Consumption plan is legacy, retiring on 30 September 2028. On Flex
+the runtime is set in the site's `functionAppConfig` (`custom`, version `1.0`), not with
+`FUNCTIONS_WORKER_RUNTIME`. HSM-protected keys (`EC-HSM`, `RSA-HSM`) need a Premium vault
+or Managed HSM.
 
 Configuration
 -------------

@@ -1,0 +1,80 @@
+# ssh-casign configuration for the Azure trial deployment (main.bicep).
+#
+# main.bicep fills in the __PLACEHOLDERS__ and passes the result to the
+# function app as the app setting SSH_CASIGN_CONFIG_TOML. Edit this file and run
+# deploy.sh again to change the configuration; the app restarts with it.
+
+server_id = "__SERVER_ID__"
+
+[oidc_provider]
+# The app registration that entra-app.sh creates: a public client with device
+# flow and a loopback redirect, whose ID tokens carry `roles` (app roles).
+issuer = "https://login.microsoftonline.com/__TENANT_ID__/v2.0"
+client_id = "__CLIENT_ID__"
+scopes = ["openid", "profile", "offline_access"]
+id_claim = "oid"        # the user's object ID: stable, unlike the UPN
+
+# Profiles by app role. Users without a role can't sign in at all
+# (entra-app.sh makes assignment required), and there is no [profiles.default],
+# so a token without a known role gets a 403.
+#
+# Principals are the user's UPN (alice@contoso.com). sshd only accepts it with
+# an AuthorizedPrincipalsFile or AuthorizedPrincipalsCommand that maps it to a
+# local account; see README.md, "A test server".
+
+[[profiles.map]]
+name = "admin"
+claim = "roles"
+value = "ssh-admin"
+[profiles.map.settings]
+ssh_ca = ["kv-ec", "kv-rsa"]
+validity = 3600
+max_validity = 28800
+principals = ["{{claim:preferred_username}}"]
+allowed_principals = ["{{claim:preferred_username}}"]
+
+[[profiles.map]]
+name = "user"
+claim = "roles"
+value = "ssh-user"
+[profiles.map.settings]
+ssh_ca = ["kv-ec", "kv-rsa"]
+validity = 3600
+max_validity = 3600
+principals = ["{{claim:preferred_username}}"]
+allowed_principals = ["{{claim:preferred_username}}"]
+
+# CA keys in Key Vault, used through the function app's managed identity.
+[authorities.kv-ec]
+provider = "azure_keyvault"
+vault_url = "__VAULT_URL__"
+key = "ssh-ca-ec"
+cert_types = ["user"]
+
+[authorities.kv-rsa]
+provider = "azure_keyvault"
+vault_url = "__VAULT_URL__"
+key = "ssh-ca-rsa"
+cert_types = ["user"]
+
+# Signed trust statement, signed by the authorities themselves (docs/trust.md).
+# Increase the version whenever the authorities change.
+[trust]
+id = "__TRUST_ID__"
+version = 1
+
+# Revocation API and issuance index in Blob Storage (docs/revocation.md).
+[store]
+type = "azure_blob"
+account_url = "__BLOB_URL__"
+container = "ssh-casign"
+
+[revocation]
+admins = [{ claim = "roles", value = "ssh-admin" }]
+
+[audit]
+client_address_header = "x-forwarded-for"     # Azure's front end sets it ("IP:port")
+trusted_proxies = ["127.0.0.1/32", "::1/128"] # the Functions host, over loopback
+
+[[audit.sink]]
+type = "stdout"
