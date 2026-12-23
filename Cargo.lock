@@ -2423,7 +2423,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-casign-ca"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64ct",
  "curve25519-dalek",
@@ -2450,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-casign-ca-aws"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64ct",
  "hmac",
@@ -2472,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-casign-ca-azure"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64ct",
  "hmac",
@@ -2489,7 +2489,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-casign-ca-barbican"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "reqwest",
  "serde",
@@ -2504,7 +2504,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-casign-ca-file"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64ct",
  "rand 0.10.5",
@@ -2521,7 +2521,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-casign-ca-gcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64ct",
  "p256",
@@ -2542,7 +2542,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-casign-ca-pkcs11"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cryptoki",
  "serde",
@@ -2555,7 +2555,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-casign-ca-vault"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64ct",
  "p256",
@@ -2574,7 +2574,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-casign-client"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "apple-native-keyring-store",
  "base64ct",
@@ -2601,7 +2601,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-casign-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64ct",
@@ -2625,7 +2625,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-casign-proto"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2635,7 +2635,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-casign-service"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "reqwest",
  "ssh-casign-ca",
@@ -2655,7 +2655,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-casign-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "sha2",
