@@ -283,8 +283,19 @@ TrustedUserCAKeys /etc/ssh/trusted-user-ca-keys
 AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u
 RevokedKeys /etc/ssh/revoked.krl
 EOF
-systemctl reload ssh
+sshd -t && systemctl restart ssh
 ```
+
+Make sure the KRL file exists before sshd uses the configuration: with `RevokedKeys`
+pointing at a missing or unreadable file, sshd refuses every public key, including
+your own.
+
+Restart sshd rather than reload it. On Debian 13, sshd is started through
+`ssh.socket`: systemd holds port 22 and hands it to sshd, and a reload (`SIGHUP`)
+makes sshd try to bind the port itself, fail ("Cannot bind any address") and exit.
+The socket keeps accepting connections, and `systemctl start ssh` brings sshd back.
+Later changes to the CA keys or the KRL need neither: sshd reads both files for every
+connection.
 
 Then `ssh alice@<server>` from the machine with the certificate in its agent. Run
 `ca-keys` and `krl` from a timer to keep them current ([docs/hosts.md](../../../docs/hosts.md),
@@ -319,6 +330,18 @@ curl -s $URL/revoked.krl | ssh-keygen -Q -l -f /dev/stdin   # lists the revoked 
 After `krl` has run on the test server again, the revoked certificate no longer logs
 in. As `ssh-admin`, `certificates --where principal=alice@contoso.com` searches
 everyone's certificates.
+
+A revocation takes a while to reach every server:
+
+| Step                                                  | Up to                             |
+|-------------------------------------------------------|-----------------------------------|
+| the instance that took it serves it                   | at once                           |
+| every other instance serves it (it reloads the store) | `reload_interval`, 60 s           |
+| caches between the service and the servers            | the KRL's `max-age`, 5 min        |
+| the servers fetch it                                  | the interval of their `krl` timer |
+
+With several instances, a `krl` run right after a revocation can therefore still get
+the old KRL. For an urgent revocation, run `krl` on the servers again after a minute.
 
 What to check
 -------------
@@ -374,6 +397,7 @@ Troubleshooting
 |---------------------------------------------------|------------------------------------------------------------------------|
 | `/readyz` 503, `authority:*` failed, log says 403 | role assignment not applied yet: wait a few minutes                    |
 | `/readyz` never answers, host errors in the log   | service didn't start: look for `ssh_casign_service` errors in `traces` |
+| `Cannot bind any address` after `reload ssh`      | Debian 13 socket activation: `systemctl restart ssh`                   |
 | deployment: `FlexConsumption` not available       | region without Flex Consumption; pick another `LOCATION`               |
 | `RequestDisallowedByAzure`, region not accepting  | the region refuses your subscription; pick another `LOCATION`          |
 | `AADSTS50105` at sign-in                          | the user has no app role: `entra-app.sh assign`                        |
@@ -384,6 +408,7 @@ Troubleshooting
 | `AADSTS50011` (redirect URI mismatch)             | redirect `http://localhost/callback` missing on the app registration   |
 | 403 "no principals for this certificate"          | no `upn`: signed in with a personal Microsoft account                  |
 | "ssh-agent refused the key and certificate"       | the agent accepts no keys (Secretive, 1Password): see Step 5           |
+| revoked certificate still logs in                 | KRL not yet everywhere: see Step 8; run `krl` again                    |
 | 403 "no profile matched"                          | token has no `roles` claim: role assigned after sign-in? `logout`      |
 | `src=127.0.0.1` in the audit log                  | Flex sends no `X-Forwarded-For`: a finding; report it                  |
 
