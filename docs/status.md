@@ -1,7 +1,7 @@
 Project status
 ==============
 
-Snapshot of 2026-12-22 (release v0.2.0).
+Snapshot of 2026-12-24 (release v0.3.0, after the first trial on Azure on 2026-12-23).
 
 Status per area
 ---------------
@@ -31,7 +31,7 @@ Legend: ✅ done · 🟡 partial · ❌ not started.
 | Revocation                             |  ✅   | file and API → signed KRL (revocation.md)              |
 | Shared storage, issuance index         |  ✅   | optional; file, S3, GCS, Azure Blob                    |
 | Signed trust statement, pinning        |  ✅   | automatic or offline trust keys, k of n (trust.md)     |
-| Serverless packages                    |  ✅   | Azure Functions, AWS Lambda, Google Cloud Run          |
+| Serverless packages                    |  ✅   | Azure Functions (ran on Azure), AWS Lambda, Cloud Run  |
 | Published packages                     |  ✅   | 3 images, static binaries; branch, PR, release tags    |
 | Config and secrets                     |  ✅   | file or `SSH_CASIGN_CONFIG_TOML`; secrets from files   |
 | TLS termination in the service         |  ❌   | run behind a TLS-terminating proxy for now             |
@@ -43,7 +43,7 @@ Legend: ✅ done · 🟡 partial · ❌ not started.
 | Area                                | State | Notes                                                 |
 |-------------------------------------|:-----:|-------------------------------------------------------|
 | `cert`, config file, named profiles |  ✅   | service URL is enough; everything else discovered     |
-| Interactive sign-in                 |  ✅   | device flow and authorization code + PKCE (Dex)       |
+| Interactive sign-in                 |  ✅   | device flow and auth code + PKCE (Dex, Entra ID)      |
 | Machine sign-in                     |  🟡   | client credentials, token file tested; others not run |
 | Refresh token caching, `logout`     |  ✅   | keyring, file or none                                 |
 | `login` with `ssh-agent`            |  ✅   | in-memory Ed25519 key or existing key; reuse          |
@@ -58,16 +58,18 @@ Outstanding
 Ordered by impact. "Tested" in the docs means against emulators, mocks or local servers
 unless it says otherwise.
 
-### 1. Nothing has run against the real services
+### 1. Only Azure has run against the real services
 
 Every cloud and OpenStack integration was built from the providers' documentation and
-tested against emulators or mocks of my own:
+tested against emulators or mocks of my own. Azure has since had a first trial on the
+real services (see below); the rest hasn't:
 
 | Integration                             | Tested against                                      |
 |-----------------------------------------|-----------------------------------------------------|
 | AWS KMS, S3 store, Lambda               | LocalStack 4.0.3, the Lambda RIE; SigV4 vs botocore |
-| Azure Key Vault, Functions              | Lowkey Vault, the Functions host image              |
-| Azure Blob store                        | Azurite 3.35.0, Shared Key only (no Entra ID)       |
+| Azure Key Vault, Functions (Flex)       | **Azure** (trial); Lowkey Vault, the host image     |
+| Azure Blob store                        | **Azure**, Entra ID; Azurite 3.35.0, Shared Key     |
+| Entra ID sign-in (device, browser)      | **a real tenant** (trial)                           |
 | Google Cloud KMS, Cloud Run, federation | a mock of the REST APIs, STS and IAM credentials    |
 | GCS store                               | fake-gcs-server 1.54.0                              |
 | OpenStack Barbican, Keystone            | a mock of both APIs                                 |
@@ -75,9 +77,57 @@ tested against emulators or mocks of my own:
 | Machine sign-in on GCP, Azure, GitHub   | not run at all                                      |
 | EKS Pod Identity                        | a stand-in agent in a unit test                     |
 
-A round of tests on the real platforms (one per cloud is enough to start) is the most
-valuable next step: emulators accept things the real services may not (LocalStack
+A round of tests on the other real platforms (one per cloud is enough to start) is the
+most valuable next step: emulators accept things the real services may not (LocalStack
 doesn't check SigV4 signatures, for example).
+
+#### Azure trial (2026-12-23)
+
+v0.3.0 on Azure Functions (Flex Consumption, North Europe) with
+[deploy/azure-functions/infra](../deploy/azure-functions/infra/README.md): sign-in with
+Entra ID, CA keys in Key Vault, the store in Blob Storage, audit records in Application
+Insights, all through the function app's managed identity. Every item of that guide's
+checklist ran, ending with logins through sshd (OpenSSH 10.0, Debian 13):
+
+| Area                     | Result                                                                    |
+|--------------------------|---------------------------------------------------------------------------|
+| Functions custom handler | starts on Flex; `/healthz` and `/readyz` (IdP, both keys, store) answer   |
+| Managed identity         | Key Vault and Blob Storage, through `IDENTITY_ENDPOINT`                   |
+| Key Vault signatures     | EC P-256 and RSA 3072 (`rsa-sha2-512`, `rsa-sha2-256`); OpenSSH accepts   |
+| Entra ID                 | discovery, JWKS (keys without `alg`), device and browser flow             |
+| Refresh tokens           | Entra returns an ID token on refresh without `scope`                      |
+| Profiles, principals     | app roles in `roles` pick the profile; principals from the `upn` claim    |
+| Audit log                | every issue, denial and revocation in App Insights, in order              |
+| Client address           | `src=` is the client's public address; the Functions host is the proxy    |
+| Trust, KRL               | `trust pin` with fingerprints from Key Vault; `krl` checks signatures     |
+| Revocation               | by serial, by key (possession), by search (admin); sshd refuses it        |
+| Cold start               | ~2.3 s for the first request (warm ~0.15 s); scale to zero after ~2.5 min |
+
+What the trial found:
+
+- **`preferred_username` isn't the UPN.** It is the name the user signed in with; a
+  personal Microsoft account linked to a tenant user gave its `@hotmail.com` address.
+  The deployment now takes principals from the optional claim `upn`, which Entra only
+  issues for tenant accounts (a personal account gets a 403).
+- **Custom claims break sign-in.** A registration with claims mapping (Attributes &
+  Claims) makes Entra refuse tokens (`AADSTS50146`) unless the app has a signing key of
+  its own, which the service can't use (its JWKS needs `?appid=`). `entra-app.sh` now
+  only changes registrations it created.
+- **Agents that accept no keys** (Secretive, 1Password) refuse what `login` adds; the
+  client now says so and suggests an OpenSSH agent or `cert`.
+- **Revocations take up to `reload_interval` (60 s)** to reach the other instances: a
+  `krl` run right after a revocation got the old KRL from the second instance.
+- **Flex Consumption** scales to zero about 2.5 minutes after the last request, and
+  started a second instance (with its own cold start) for light, sequential traffic.
+  The Azure CLI warns that runtime `custom` wants version `''`, not `1.0`; the app runs
+  with `1.0`, which Microsoft's samples use.
+- **West Europe** refused new resources from the trial subscription; the deployment
+  defaults to North Europe.
+- **sshd on Debian 13** is started through `ssh.socket`, and `systemctl reload ssh`
+  makes it exit ("Cannot bind any address"); the guide restarts it instead.
+
+Not run on Azure: host certificates, machine sign-in (managed identity, client
+credentials), the `syslog` audit sink, Managed HSM.
 
 ### 2. CI: what hasn't run yet
 
@@ -117,8 +167,13 @@ fake-gcs-server, Lowkey Vault, SoftHSM, the mocks and `sshd`, run with one comma
 - **TLS in the service.** It speaks plain HTTP and must run behind a TLS proxy, a tunnel,
   or a platform front end. TLS for syslog over TCP is missing too.
 - **Rate limiting** on `/sign` and `/revoke` is left to a proxy or CDN.
-- **Readiness on the serverless platforms.** `/readyz` hasn't been tried behind Cloud
-  Run, Lambda or Functions; the Lambda adapter uses `/healthz`.
+- **Readiness on the serverless platforms.** `/readyz` works behind Azure Functions
+  (Flex); it hasn't been tried behind Cloud Run or Lambda, and the Lambda adapter uses
+  `/healthz`.
+- **Revocations reach other instances late.** Each instance reloads the store every
+  `reload_interval` (60 s); until then the instances serve different KRLs. Pushing a
+  change to the other instances, or a shorter interval for the revocations document
+  only, would close most of the gap.
 
 ### 4. Policy and identity
 
@@ -145,9 +200,13 @@ fake-gcs-server, Lowkey Vault, SoftHSM, the mocks and `sshd`, run with one comma
 
 ### 6. Revocation, trust and key checks
 
-- **Revocation API:** Entra ID authentication for the Azure Blob store is untested.
-  Administrator searches read every unexpired index entry, which is fine for
-  investigations but not for routine use at scale.
+- **Revocation API:** administrator searches read every unexpired index entry, which is
+  fine for investigations but not for routine use at scale.
+- **Audit of the revocation API:** denied `/revoke` and `/certificates` requests of
+  authenticated callers (a non-administrator's search, say) leave no audit record,
+  although [audit.md](audit.md) promises one for every denied request of an
+  authenticated client; only `/sign` records denials. `certificate-revoked` is missing
+  from audit.md's events table (it is in [revocation.md](revocation.md)).
 - **`ca-keys`** writes whole files; it can't manage a marked block inside an existing
   `known_hosts`, and it takes one service URL (servers trusting several independent
   services need one run per service).
@@ -171,6 +230,9 @@ fake-gcs-server, Lowkey Vault, SoftHSM, the mocks and `sshd`, run with one comma
 - **Loopback redirect** uses `localhost`, not the `127.0.0.1` RFC 8252 prefers (Dex and
   Azure need `localhost`); a profile option could switch it.
 - **Discovery** could hint which sign-in methods the IdP client allows.
+- **Agents that accept no keys** (Secretive, 1Password): `login` fails with a hint.
+  It could fall back to writing the key and certificate to files, or load them into an
+  agent of its own.
 - **Reuse and back-dating:** `login` reuses a certificate while half of
   `valid_before - valid_after` is left, and that span includes the back-dating. For
   certificates of a few seconds (tests) it signs again sooner; the e2e `login`
@@ -192,7 +254,8 @@ then API with shared storage), the signed trust statement, weak key checks, Vaul
 GCP federation logins, Barbican, the end-to-end suite, back-dating, the health
 endpoints, and the move to the current major version of every dependency (with token
 validation on `jsonwebtoken` directly, replacing the unmaintained
-`oidc-jwt-validator`).
+`oidc-jwt-validator`), and the Azure deployment (Bicep, Flex Consumption, Entra ID app
+registration) with its first trial on the real services.
 
 One upstream limitation is worked around: ssh-key can't represent `ssh-rsa` (SHA-1)
 signatures (those certificates are encoded by hand, and the client keeps certificates
