@@ -1,0 +1,447 @@
+Keeping servers' trust up to date
+=================================
+
+**Status: design. None of this is implemented yet.** It describes a server-side command
+that keeps `TrustedUserCAKeys` and `RevokedKeys` up to date for any number of CAs, each
+with its own revocation policy, from one configuration file.
+
+Today a server runs `ssh-casign-client ca-keys` and `krl` from its own timers
+([trust.md](trust.md), [revocation.md](revocation.md)). That works for one service, but
+it can't express "this CA's certificates must stop working when its revocation list is
+a day old", and when something goes wrong the server's logs say little about why.
+
+Goals
+-----
+
+- **Access during outages comes first.** A server in trouble (out of memory, a stuck
+  disk, a failed package update) keeps its last known good state, and administrators
+  can still log in. Nothing runs per login by default, and no file is ever removed.
+- **One policy per CA, not per user or group.** Each CA has a revocation policy: none,
+  fail open or fail closed. The service suggests it; the local administrator can
+  override it either way.
+- **Fits an immutable root.** The only extra configuration is `/etc/ssh/ssh-casign.toml`
+  and a static `sshd_config` drop-in. Everything that changes lives in
+  `/var/lib/ssh-casign/`.
+- **No long-running process.** A command that is safe to run every minute, does a quick
+  check, and only does real work when something is due.
+- **Clear diagnostics.** Every message names the CA. Status files for monitoring say
+  what is wrong and since when.
+
+Example profiles
+----------------
+
+The policies cover these uses. They can all be on one server at once, as separate CAs.
+
+| Profile     | Certificate life     | Revocation                                                        |
+|-------------|----------------------|-------------------------------------------------------------------|
+| Short       | ≤ 1 hour             | none; set up by config management, no network needed              |
+| Workday     | ≤ 24 h (mostly 12 h) | fail open; refresh every 10 min                                   |
+| Token       | ≤ 1 year             | fail closed; the CA stops working after 1 day without a fresh KRL |
+| Break glass | ≤ 1.5 years          | fail open, or plain `authorized_keys` from config management      |
+
+Short-lived certificates need no revocation: they expire before a revocation would
+arrive. Such a CA can be set up entirely by config management on an isolated server,
+without this command, or as a static CA in its configuration (below).
+
+Files
+-----
+
+| Path                                                | Written by      | Contents                                            |
+|-----------------------------------------------------|-----------------|-----------------------------------------------------|
+| `/etc/ssh/ssh-casign.toml`                          | administrator   | the only configuration file                         |
+| `/etc/ssh/sshd_config.d/ssh-casign.conf`            | package, static | points `sshd` at the two files below                |
+| `/var/lib/ssh-casign/user-ca.pub`                   | the command     | every configured CA key, disabled ones included     |
+| `/var/lib/ssh-casign/revoked.krl`                   | the command     | all CAs' KRLs merged, plus the keys of disabled CAs |
+| `/var/lib/ssh-casign/status`                        | the command     | the worst state over all CAs                        |
+| `/var/lib/ssh-casign/ca/<name>/`                    | the command     | per CA: keys, KRL, trust pin, status, schedule      |
+| `/run/ssh-casign/last-check`                        | the command     | touched by every run, also when nothing was due     |
+| `/run/systemd/system/ssh-casign-sync-dynamic.timer` | the command     | a timer at the interval the CAs need (systemd)      |
+
+The drop-in never changes:
+
+```text
+# /etc/ssh/sshd_config.d/ssh-casign.conf
+TrustedUserCAKeys /var/lib/ssh-casign/user-ca.pub
+RevokedKeys /var/lib/ssh-casign/revoked.krl
+```
+
+`sshd` reads both files on every connection, so it needs no reload. It follows
+symlinks, and logs the path it was given: links such as
+`/etc/ssh/ssh-casign/user-ca.pub → /var/lib/ssh-casign/user-ca.pub` work if an
+administrator prefers to see the files under `/etc`.
+
+Both files must always exist. A missing `RevokedKeys` file makes `sshd` refuse all
+public key authentication; a missing or empty `TrustedUserCAKeys` file refuses every
+certificate **without any error in the log**. The command writes both on its first
+run, and a `tmpfiles.d` entry creates them on stateless systems before it has run:
+
+```text
+# /usr/lib/tmpfiles.d/ssh-casign.conf
+d /var/lib/ssh-casign 0755 root root -
+f /var/lib/ssh-casign/user-ca.pub 0644 root root -
+f /var/lib/ssh-casign/revoked.krl 0644 root root -
+```
+
+An empty `RevokedKeys` file is accepted and revokes nothing (tested): besides a KRL,
+`sshd` reads a plain list of public keys, and an empty list is valid.
+
+Configuration
+-------------
+
+```toml
+# /etc/ssh/ssh-casign.toml
+
+[ca.corp]                                  # the name appears in every message and path
+url = "https://ssh-ca.example.com/"
+expect = ["SHA256:aaa...", "SHA256:bbb..."]  # trust pin on the first run (trust.md)
+# revocation = "fail-closed"               # overrides the service: none, fail-open, fail-closed
+# max_age = "1d"                           # fail-closed: how old the last fresh KRL may get
+# refresh = "10m"                          # how often to fetch
+# disabled = true                          # refuse this CA's certificates, by the KRL
+
+[ca.breakglass]                            # static: no service, nothing fetched
+public_keys = ["ecdsa-sha2-nistp256 AAAA... breakglass"]
+revocation = "none"
+
+[schedule]
+# systemd_timer = "auto"                   # auto (default): write the dynamic timer; off: don't
+# expected_interval = "1d"                 # warn when runs are further apart than this
+```
+
+- A CA with a `url` needs a trust pin (`expect`, or `tofu = true` deliberately): its
+  revocation policy comes from the signed trust statement, and an unsigned one could be
+  downgraded on the way.
+- Removing a CA from the configuration removes its keys from `user-ca.pub` on the next
+  run, and its directory under `ca/`.
+- An invalid configuration changes nothing: the command logs the error, sets the
+  `config-invalid` condition, exits non-zero and leaves every file as it was.
+
+Revocation policies
+-------------------
+
+| Policy        | Fetches the KRL | When it can't get a fresh one                                                           |
+|---------------|-----------------|-----------------------------------------------------------------------------------------|
+| `none`        | no              | not applicable                                                                          |
+| `fail-open`   | yes             | keeps the last verified KRL; the CA stays trusted; `degraded`                           |
+| `fail-closed` | yes             | as fail open, until the last fresh KRL is older than `max_age`: then the CA is disabled |
+
+A disabled CA is enabled again as soon as a fresh KRL is verified.
+
+### Where the policy comes from
+
+1. The CA's section in `/etc/ssh/ssh-casign.toml`, if it sets one.
+2. The service's signed trust statement, which gains a `revocation` member:
+
+   ```json
+   "revocation": { "policy": "fail-closed", "max_age": 86400, "refresh": 600 }
+   ```
+
+3. Otherwise: `fail-open`, refresh every hour.
+
+`ssh-casign-client status` shows each value with its source (`local`, `service` or
+`default`), so nobody has to guess why a CA behaves the way it does.
+
+### A fresh KRL needs a signed time
+
+Today `/revoked.krl.sig` signs only the KRL's bytes, and the KRL's date is the time of
+the last revocation. An old KRL with its signature can be served again, by a cache or
+an attacker, and looks just as valid. That makes `max_age` meaningless.
+
+The service has to sign the time as well: for example an SSHSIG over
+`ssh-casign-krl-v2\nsha256 <hex of the KRL>\nissued <unix seconds>\n`, re-signed when
+older than half the shortest `refresh`. "Fresh" then means: the signature is valid, the
+hash matches, and `issued` is no older than `max_age`. The command keeps accepting the
+old signature for fail-open CAs.
+
+Disabling a CA
+--------------
+
+A disabled CA **stays in `user-ca.pub`**, and its key is added to `revoked.krl`. A key
+in a KRL revokes every certificate that CA signed.
+
+The alternative, removing the CA from `user-ca.pub`, was tested and rejected (see
+Tested, below). `sshd` logs only `Failed publickey … CA ECDSA SHA256:…`, exactly as for
+an empty or missing file or an unknown CA. With the key in the KRL, `sshd` logs:
+
+```text
+Authentication key ED25519-CERT SHA256:… revoked by file /var/lib/ssh-casign/revoked.krl
+```
+
+That says "revoked" where the reason is "stale", so the command explains it in the
+journal when it disables the CA, naming what `sshd` will log:
+
+```text
+CA corp disabled: last fresh KRL is 24h12m old, max_age 24h (fail-closed, from service).
+Certificates from this CA are now refused; sshd logs them as "revoked by file /var/lib/ssh-casign/revoked.krl".
+```
+
+The client never sees a reason: the SSH protocol only says `Permission denied
+(publickey)`. All diagnostics are on the server.
+
+### Optional: `AuthorizedPrincipalsCommand`
+
+Administrators who prefer a reason on every refused login can let `sshd` ask the
+command for the principals:
+
+```text
+AuthorizedPrincipalsCommandUser nobody
+AuthorizedPrincipalsCommand /usr/bin/ssh-casign-client principals %u %F %i %s
+```
+
+It reads only local files, and writes a reason to stderr, which `sshd` logs as is:
+
+```text
+ssh-casign: refused azure-trial:user:…:errtest (serial 3394834784421089291): CA corp is disabled: its KRL was last verified 26h ago, max_age is 24h
+Certificate does not contain an authorized principal
+```
+
+Not the default: it runs code on every login, and when that code can't run (out of
+memory, a broken update) no certificate login works. It only gets to run for CAs that
+are trusted and not in the KRL, so the command then doesn't put disabled CAs in the KRL.
+
+Merging KRLs
+------------
+
+`RevokedKeys` takes one file, so the command merges the CAs' KRLs and the keys of
+disabled CAs into `revoked.krl`. That needs a KRL parser; today the code only encodes
+them (`ssh-casign-core`). The merged file is written only when its contents change.
+
+Running
+-------
+
+`ssh-casign-client sync` is safe to run every minute:
+
+1. Take a lock (`/run/ssh-casign/lock`, without waiting). If another run holds it, exit 0.
+2. Quick check, without network and without writing to disk: read the configuration's
+   modification time and each CA's `next` file. If nothing is due, touch
+   `/run/ssh-casign/last-check` and exit. This takes milliseconds.
+3. For each CA that is due: fetch the trust statement, the CA keys and the KRL, verify
+   them, update its directory and its conditions.
+4. Rebuild `user-ca.pub` and `revoked.krl` if their contents changed; write `status`.
+5. Write each CA's `next`: the next refresh, or for fail-closed the moment `max_age`
+   runs out if that is sooner, plus a random delay of up to a tenth of the interval.
+
+The random delay is chosen by the command, so the timer or cron job can fire at any
+fixed rate.
+
+A configuration change makes every CA due at once. `sync --now` does the same by hand;
+`sync --ca <name>` limits a run to one CA.
+
+Scheduling
+----------
+
+The administrator decides how often it runs. With a static setup that can be once a
+day.
+
+### Without systemd
+
+```text
+# /etc/cron.d/ssh-casign
+* * * * * root /usr/bin/ssh-casign-client sync
+```
+
+Every minute costs little thanks to the quick check; a slower schedule is just as fine.
+
+### With systemd
+
+A default timer, once an hour:
+
+```ini
+# /usr/lib/systemd/system/ssh-casign-sync.timer
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1h
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target
+```
+
+With `systemd_timer = "auto"`, the command works out how often it needs to run: the
+shortest `refresh` over its CAs, and for fail-closed CAs a quarter of `max_age` if that
+is shorter, rounded down to 1, 5, 10, 15 or 30 minutes or an hour. When that is more
+often than the hour, it writes a **separate timer** in `/run` for the same service, runs
+`systemctl daemon-reload` and starts it, only when the file changes:
+
+```ini
+# /run/systemd/system/ssh-casign-sync-dynamic.timer
+[Unit]
+Description=ssh-casign sync, interval set by ssh-casign-client sync
+
+[Timer]
+Unit=ssh-casign-sync.service
+OnActiveSec=10min
+OnUnitActiveSec=10min
+```
+
+Two timers for one service: it runs at the earliest of them, so the hourly default
+stays as a floor. The command never touches the default timer.
+
+An administrator who wants to decide alone blocks the dynamic timer:
+
+```sh
+systemctl mask --now ssh-casign-sync-dynamic.timer
+```
+
+The mask (a link to `/dev/null` in `/etc`) takes precedence over the unit in `/run`,
+and the command can no longer start it; without `--now` a running timer keeps going
+until the next reboot. The command sees the mask, leaves it alone and only logs it once.
+The administrator's own schedule goes in the default timer, for example once a day:
+
+```ini
+# /etc/systemd/system/ssh-casign-sync.timer.d/override.conf
+[Timer]
+OnBootSec=
+OnBootSec=5min
+OnUnitActiveSec=1d
+```
+
+An empty assignment such as `OnBootSec=` resets **all** of the timer's triggers, so the
+override restates every trigger it wants (tested). `/run` is empty after a reboot: the
+default timer runs at boot, and that run writes the dynamic timer again.
+
+### When runs are too far apart
+
+A slow schedule weakens fail closed: the CA is disabled only when the command runs, so
+it can stay trusted up to `max_age` plus the interval between runs. The command
+measures the time since its previous run and sets the `runs-late` condition when that
+exceeds twice the interval it needs, or `expected_interval` if the administrator set
+one.
+
+Status for monitoring
+---------------------
+
+Per CA, in `/var/lib/ssh-casign/ca/<name>/`:
+
+- `status`: one word.
+- `conditions`: zero or more active conditions, one per line.
+
+`/var/lib/ssh-casign/status` holds the worst state over all CAs.
+
+| `status`   | Meaning                                                          | Monitoring |
+|------------|------------------------------------------------------------------|------------|
+| `healthy`  | configuration and KRL current, CA trusted                        | OK         |
+| `degraded` | CA still trusted, but something is wrong                         | WARNING    |
+| `disabled` | CA's key is in the KRL: fail closed ran out, or disabled locally | CRITICAL   |
+| `unknown`  | never fetched successfully                                       | UNKNOWN    |
+
+Each line in `conditions` has a severity, a fixed code, when it started and a free
+text:
+
+```text
+warning unreachable 2026-12-25T08:12:03Z GET https://ssh-ca.example.com/revoked.krl: connection timed out
+error krl-outdated 2026-12-26T08:12:03Z last fresh KRL is 24h12m old, max_age 24h (fail-closed, from service)
+```
+
+| Code                    | Severity | Meaning                                                 |
+|-------------------------|----------|---------------------------------------------------------|
+| `unreachable`           | warning  | the service could not be reached                        |
+| `http-error`            | warning  | the service answered with an error                      |
+| `krl-signature-invalid` | error    | a KRL whose signature did not verify; the old one stays |
+| `trust-mismatch`        | error    | a trust statement the pin did not accept                |
+| `krl-outdated`          | error    | fail closed: the last fresh KRL is older than `max_age` |
+| `disabled-by-admin`     | warning  | `disabled = true` in the configuration                  |
+| `runs-late`             | warning  | runs are further apart than needed or expected          |
+| `config-invalid`        | error    | in the top-level file only                              |
+
+- One file with a severity column, not separate files for errors and warnings: it is
+  replaced atomically, so monitoring always reads a consistent picture.
+- The start time stays the same while a condition lasts, so "unreachable for three
+  days" is told apart from flapping.
+- The files are rewritten on every full evaluation of the CA, also when nothing changed.
+
+### Modification times
+
+| File                             | Modification time                                          |
+|----------------------------------|------------------------------------------------------------|
+| `ca/<name>/krl`                  | last fresh KRL verified for this CA, changed or not        |
+| `ca/<name>/status`, `conditions` | last full evaluation of this CA                            |
+| `revoked.krl`, `status`          | last run that evaluated any CA                             |
+| `/run/ssh-casign/last-check`     | last run, quick checks included (on tmpfs: no disk writes) |
+
+Monitoring should check **both the contents and the age**. When the command no longer
+runs at all, the contents can still say `healthy`; only the age of `last-check` shows
+it. For example: `find /run/ssh-casign/last-check -mmin -120`.
+
+Logging
+-------
+
+The command logs to the journal (stderr under cron), only on transitions: a condition
+appears or clears, or a status changes. While a CA is disabled it repeats that once an
+hour. Messages carry structured fields, so they can be filtered:
+
+```sh
+journalctl SSH_CASIGN_CA=corp
+journalctl SSH_CASIGN_CONDITION=krl-outdated
+```
+
+The priority follows the severity: `err` for errors, `warning` for warnings, `notice`
+for a CA that recovers.
+
+When things go wrong
+--------------------
+
+| Situation                                | `sshd` uses                        | Status                                      |
+|------------------------------------------|------------------------------------|---------------------------------------------|
+| command doesn't run (OOM, broken update) | the last files                     | unchanged; `last-check` gets old            |
+| disk full or read-only                   | the last files                     | unchanged; error in the journal             |
+| service unreachable, fail open           | the last verified KRL              | `degraded`, `unreachable`                   |
+| service unreachable, fail closed         | the last KRL, then the CA disabled | `degraded`, then `disabled`, `krl-outdated` |
+| KRL with a bad signature                 | the last verified KRL              | `degraded`, `krl-signature-invalid`         |
+| trust statement not accepted             | the last CA keys                   | `degraded`, `trust-mismatch`                |
+| invalid configuration                    | the last files                     | `config-invalid`; nothing changed           |
+
+Fail closed is therefore enforced as long as the command runs. The only limit that
+holds without it is the certificate's own validity.
+
+Work needed
+-----------
+
+- Service: sign the KRL with a time (`ssh-casign-krl-v2`); add `revocation` to the
+  trust statement and its configuration.
+- Core: a KRL parser, to merge KRLs.
+- Client: `sync`, `status` with CA names and the source of each setting, and optionally
+  `principals`.
+- Packaging: the drop-in, the timer and service units, the `tmpfiles.d` entry, a cron
+  example.
+
+Open questions
+--------------
+
+- The name: a subcommand of `ssh-casign-client`, or a separate `ssh-casign` binary for
+  servers?
+- Host certificates: the same mechanism for clients (`@cert-authority` lines and
+  `RevokedHostKeys`), or servers only at first?
+- A Prometheus textfile export from the same data?
+
+Tested
+------
+
+In a throwaway container (Debian 13, OpenSSH 10.0) with a certificate from the Azure
+trial:
+
+| Scenario                              | Client                          | `sshd` log                                                                        |
+|---------------------------------------|---------------------------------|-----------------------------------------------------------------------------------|
+| normal                                | logged in                       | `Accepted certificate ID … signed by … CA … via <file>`                           |
+| CA not in the list                    | `Permission denied (publickey)` | only `Failed publickey … CA ECDSA SHA256:…`                                       |
+| CA key in the KRL                     | `Permission denied (publickey)` | `… revoked by file <krl>`                                                         |
+| serial in the KRL                     | `Permission denied (publickey)` | `… revoked by file <krl>`                                                         |
+| KRL missing                           | `Permission denied (publickey)` | `Error checking … in revoked keys file …: No such file`                           |
+| CA list empty                         | `Permission denied (publickey)` | only `Failed publickey …`                                                         |
+| CA list missing                       | `Permission denied (publickey)` | only `Failed publickey …`, no file error                                          |
+| files through symlinks                | logged in                       | as normal, with the symlink's path                                                |
+| `AuthorizedPrincipalsCommand` refuses | `Permission denied (publickey)` | the command's stderr, then `Certificate does not contain an authorized principal` |
+
+An empty `RevokedKeys` file let a plain key log in; the same file with that key in it
+refused it (`revoked by file …`).
+
+And with systemd 257 (Debian 13) in a container:
+
+- a second timer in `/run` with `Unit=ssh-casign-sync.service` runs next to the
+  default timer; `systemctl mask` blocks it, and starting it then fails with "Unit … is
+  masked";
+- an empty assignment in a drop-in resets all of a timer's triggers, `OnBootSec`
+  included;
+- a changed timer interval applies after `daemon-reload`, without restarting the timer;
+- drop-ins apply in file name order across `/usr/lib`, `/run` and `/etc`; a same-named
+  one in `/etc` replaces the one in `/run`.
