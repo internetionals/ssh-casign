@@ -43,6 +43,13 @@ Short-lived certificates need no revocation: they expire before a revocation wou
 arrive. Such a CA can be set up entirely by config management on an isolated server,
 without this command, or as a static CA in its configuration (below).
 
+Long-lived certificates (token, break glass) also have to stay findable at the
+service: revoking a certificate by serial as its owner, `certificates`, and
+`revoke --all` and `--where` go through the issuance index. Every profile needs a
+`max_validity`, and the index must keep entries at least that long. The Azure
+deployment's storage lifecycle rule deletes them after `issuedRetentionDays` (default
+90), so there it must be at least the longest `max_validity` plus 7 days.
+
 Break glass has to work when the normal way in is broken, so it should depend on as
 little as possible. A plain key in `authorized_keys`, kept by configuration management,
 depends on nothing of ssh-casign: not on the command, not on `user-ca.pub`, not on the
