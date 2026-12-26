@@ -211,7 +211,8 @@ Running
 
 `ssh-casign-client sync` is safe to run every minute:
 
-1. Take a lock (`/run/ssh-casign/lock`, without waiting). If another run holds it, exit 0.
+1. Take a lock (`/run/ssh-casign/lock`). If another run holds it, skip this run: log
+   it and exit 0, without touching `last-check`.
 2. Quick check, without network and without writing to disk: read the configuration's
    modification time and each CA's `next` file. If nothing is due, touch
    `/run/ssh-casign/last-check` and exit. This takes milliseconds.
@@ -223,6 +224,26 @@ Running
 
 The random delay is chosen by the command, so the timer or cron job can fire at any
 fixed rate.
+
+### The lock never waits
+
+A run that hangs (a stuck disk, an NFS mount, a network call that never returns) must
+not pile up the runs after it. A process that waits for the lock is one more process in
+memory every minute, until the server runs out of it. So by default a run that can't
+get the lock gives up at once. `--lock=wait` makes it wait, for interactive use.
+
+What keeps a hang visible and bounded:
+
+- The lock file holds the holder's process ID and start time. A run that is skipped
+  logs who holds the lock and since when; when that is longer than twice the interval
+  it logs an error, with the `lock-held` condition in the top-level `conditions` file.
+- A skipped run doesn't touch `last-check`, so its age shows the hang to monitoring.
+- Every network request has a timeout, and the systemd service a `TimeoutStartSec`,
+  so a hanging run is ended. Under systemd a timer doesn't start a service that is
+  still running, so runs don't pile up there anyway; under cron they would without the
+  non-blocking lock.
+
+### Due work
 
 A configuration change makes every CA due at once. `sync --now` does the same by hand;
 `sync --ca <name>` limits a run to one CA.
@@ -258,8 +279,10 @@ WantedBy=timers.target
 ```
 
 With `systemd_timer = "auto"`, the command works out how often it needs to run: the
-shortest `refresh` over its CAs, and for fail-closed CAs a quarter of `max_age` if that
-is shorter, rounded down to 1, 5, 10, 15 or 30 minutes or an hour. When that is more
+greatest common divisor of the CAs' intervals (`refresh`, and for fail-closed CAs a
+quarter of `max_age` if that is shorter), rounded down to 1, 5, 10, 15 or 30 minutes or
+an hour. With 10 and 15 minutes that is 5, so both run on time; the shortest interval
+alone (10) would make the 15-minute CA wait until minute 20. When that is more
 often than the hour, it writes a **separate timer** in `/run` for the same service, runs
 `systemctl daemon-reload` and starts it, only when the file changes:
 
@@ -333,16 +356,17 @@ warning unreachable 2026-12-25T08:12:03Z GET https://ssh-ca.example.com/revoked.
 error krl-outdated 2026-12-26T08:12:03Z last fresh KRL is 24h12m old, max_age 24h (fail-closed, from service)
 ```
 
-| Code                    | Severity | Meaning                                                 |
-|-------------------------|----------|---------------------------------------------------------|
-| `unreachable`           | warning  | the service could not be reached                        |
-| `http-error`            | warning  | the service answered with an error                      |
-| `krl-signature-invalid` | error    | a KRL whose signature did not verify; the old one stays |
-| `trust-mismatch`        | error    | a trust statement the pin did not accept                |
-| `krl-outdated`          | error    | fail closed: the last fresh KRL is older than `max_age` |
-| `disabled-by-admin`     | warning  | `disabled = true` in the configuration                  |
-| `runs-late`             | warning  | runs are further apart than needed or expected          |
-| `config-invalid`        | error    | in the top-level file only                              |
+| Code                    | Severity | Meaning                                                      |
+|-------------------------|----------|--------------------------------------------------------------|
+| `unreachable`           | warning  | the service could not be reached                             |
+| `http-error`            | warning  | the service answered with an error                           |
+| `krl-signature-invalid` | error    | a KRL whose signature did not verify; the old one stays      |
+| `trust-mismatch`        | error    | a trust statement the pin did not accept                     |
+| `krl-outdated`          | error    | fail closed: the last fresh KRL is older than `max_age`      |
+| `disabled-by-admin`     | warning  | `disabled = true` in the configuration                       |
+| `runs-late`             | warning  | runs are further apart than needed or expected               |
+| `config-invalid`        | error    | in the top-level file only                                   |
+| `lock-held`             | error    | in the top-level file only: a run has held the lock too long |
 
 - One file with a severity column, not separate files for errors and warnings: it is
   replaced atomically, so monitoring always reads a consistent picture.
