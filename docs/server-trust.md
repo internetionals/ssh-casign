@@ -98,6 +98,7 @@ expect = ["SHA256:aaa...", "SHA256:bbb..."]  # trust pin on the first run (trust
 # max_age = "1d"                           # fail-closed: how old the last fresh KRL may get
 # refresh = "10m"                          # how often to fetch
 # disabled = true                          # refuse this CA's certificates, by the KRL
+# follow_service = false                  # require the values above locally; ignore the service's
 
 [ca.breakglass]                            # static: no service, nothing fetched
 public_keys = ["ecdsa-sha2-nistp256 AAAA... breakglass"]
@@ -331,6 +332,101 @@ measures the time since its previous run and sets the `runs-late` condition when
 exceeds twice the interval it needs, or `expected_interval` if the administrator set
 one.
 
+Provisioning with configuration management
+------------------------------------------
+
+Some sites set up the whole system with a configuration management tool (Ansible,
+Puppet, Salt, NixOS) and want it to decide as much as possible. That fits this design;
+what matters is that **every file has exactly one owner**. If both the tool and the
+command write a file, they undo each other: a configuration run that restores an old
+`revoked.krl` takes back a revocation without anyone noticing.
+
+There are three ways to divide the work.
+
+| Way     | Configuration management decides                  | The command decides                  |
+|---------|---------------------------------------------------|--------------------------------------|
+| Dynamic | which CAs, the trust pins                         | policies, schedule, keys, KRLs       |
+| Pinned  | which CAs, trust pins, every policy, the schedule | keys and KRLs                        |
+| Static  | everything                                        | nothing: the command isn't installed |
+
+### Who owns which file
+
+| File                                                 | Dynamic, pinned         | Static                            |
+|------------------------------------------------------|-------------------------|-----------------------------------|
+| `/etc/ssh/ssh-casign.toml`                           | configuration mgmt      | absent                            |
+| `/etc/ssh/sshd_config.d/ssh-casign.conf`             | package, or config mgmt | configuration mgmt                |
+| `/var/lib/ssh-casign/user-ca.pub`                    | the command             | configuration mgmt                |
+| `/var/lib/ssh-casign/revoked.krl`                    | the command             | configuration mgmt (may be empty) |
+| `/var/lib/ssh-casign/ca/`, `status`                  | the command             | absent                            |
+| `ssh-casign-sync.timer`, `.service`                  | package                 | not installed, or disabled        |
+| `/etc/systemd/system/ssh-casign-sync.timer.d/*.conf` | pinned: config mgmt     | absent                            |
+| mask on `ssh-casign-sync-dynamic.timer`              | pinned: config mgmt     | absent                            |
+| `/etc/cron.d/ssh-casign` (without systemd)           | configuration mgmt      | absent                            |
+
+Configuration management **never** writes the files the command owns, not even with
+the same contents. It may make sure `/var/lib/ssh-casign/` exists. In a static setup it
+may point the drop-in at files under `/etc/ssh/` instead, as long as both files exist.
+
+### Dynamic
+
+Configuration management writes `/etc/ssh/ssh-casign.toml` with the CAs and their
+`expect` fingerprints, and enables the timer (or installs the cron job). Everything
+else follows from the service.
+
+- Check the configuration before putting it in place, as with `sshd -t`:
+  `ssh-casign-client sync --check-config <file>` reads it without network or state.
+  In Ansible: `validate: ssh-casign-client sync --check-config %s`.
+- After a change, a handler can run `ssh-casign-client sync --now`; otherwise the next
+  run picks it up, since a changed configuration makes every CA due.
+
+### Pinned
+
+As dynamic, but every value the service could set is set locally, and the schedule
+belongs to configuration management:
+
+```toml
+[ca.corp]
+url = "https://ssh-ca.example.com/"
+expect = ["SHA256:aaa...", "SHA256:bbb..."]
+follow_service = false        # every value below is required; the service's are ignored
+revocation = "fail-closed"
+max_age = "1d"
+refresh = "1h"
+
+[schedule]
+systemd_timer = "off"         # never write the dynamic timer
+expected_interval = "1h"
+```
+
+```sh
+systemctl mask --now ssh-casign-sync-dynamic.timer
+```
+
+```ini
+# /etc/systemd/system/ssh-casign-sync.timer.d/override.conf
+[Timer]
+OnBootSec=
+OnBootSec=5min
+OnUnitActiveSec=1h
+```
+
+`follow_service = false` makes a missing local value an error instead of a silent fall
+back to the service. `ssh-casign-client status` then shows `local` for every value. The
+service's suggestions are still read and shown, so a difference can be spotted.
+
+### Static
+
+Without the command, configuration management writes the two files `sshd` reads:
+
+- `user-ca.pub`: the CA public keys, one per line.
+- `revoked.krl`: an empty file, or a KRL made centrally (`ssh-keygen -k`, or the
+  service's `/revoked.krl`, verified before it is distributed).
+
+This is the short-session profile on an isolated server. Revocations then take as long
+as a configuration run, and fail closed isn't possible: nothing on the server knows how
+old the KRL is. Monitoring has no status files; it checks that the files exist and are
+not empty where they shouldn't be.
+
 Status for monitoring
 ---------------------
 
@@ -424,8 +520,8 @@ Work needed
 - Service: sign the KRL with a time (`ssh-casign-krl-v2`); add `revocation` to the
   trust statement and its configuration.
 - Core: a KRL parser, to merge KRLs.
-- Client: `sync`, `status` with CA names and the source of each setting, and optionally
-  `principals`.
+- Client: `sync` (with `--check-config` and `--lock=wait`), `status` with CA names and
+  the source of each setting, and optionally `principals`.
 - Packaging: the drop-in, the timer and service units, the `tmpfiles.d` entry, a cron
   example.
 
