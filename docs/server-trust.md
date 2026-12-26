@@ -20,8 +20,8 @@ Goals
   fail open or fail closed. The service suggests it; the local administrator can
   override it either way.
 - **Fits an immutable root.** The only extra configuration is `/etc/ssh/ssh-casign.toml`
-  and a static `sshd_config` drop-in. Everything that changes lives in
-  `/var/lib/ssh-casign/`.
+  (with optional fragments, also from the image in `/usr/lib/ssh-casign.d/`) and a
+  static `sshd_config` drop-in. Everything that changes lives in `/var/lib/ssh-casign/`.
 - **No long-running process.** A command that is safe to run every minute, does a quick
   check, and only does real work when something is due.
 - **Clear diagnostics.** Every message names the CA. Status files for monitoring say
@@ -53,24 +53,33 @@ dependencies with every other CA.
 Files
 -----
 
-| Path                                                | Written by      | Contents                                            |
-|-----------------------------------------------------|-----------------|-----------------------------------------------------|
-| `/etc/ssh/ssh-casign.toml`                          | administrator   | the only configuration file                         |
-| `/etc/ssh/sshd_config.d/ssh-casign.conf`            | package, static | points `sshd` at the two files below                |
-| `/var/lib/ssh-casign/user-ca.pub`                   | the command     | every configured CA key, disabled ones included     |
-| `/var/lib/ssh-casign/revoked.krl`                   | the command     | all CAs' KRLs merged, plus the keys of disabled CAs |
-| `/var/lib/ssh-casign/status`                        | the command     | the worst state over all CAs                        |
-| `/var/lib/ssh-casign/ca/<name>/`                    | the command     | per CA: keys, KRL, trust pin, status, schedule      |
-| `/run/ssh-casign/last-check`                        | the command     | touched by every run, also when nothing was due     |
-| `/run/systemd/system/ssh-casign-sync-dynamic.timer` | the command     | a timer at the interval the CAs need (systemd)      |
+| Path                                                | Written by           | Contents                                            |
+|-----------------------------------------------------|----------------------|-----------------------------------------------------|
+| `/etc/ssh/ssh-casign.toml`                          | administrator        | the main configuration file                         |
+| `/usr/lib/ssh-casign.d/*.toml`                      | packages, image      | configuration fragments, read after the main file   |
+| `/etc/ssh/ssh-casign.d/*.toml`                      | administrator, tools | fragments; same name replaces one in `/usr/lib`     |
+| `/etc/ssh/sshd_config.d/10-ssh-casign.conf`         | package, static      | points `sshd` at the two files below                |
+| `/var/lib/ssh-casign/user-ca.pub`                   | the command          | every configured CA key, disabled ones included     |
+| `/var/lib/ssh-casign/revoked.krl`                   | the command          | all CAs' KRLs merged, plus the keys of disabled CAs |
+| `/var/lib/ssh-casign/status`                        | the command          | the worst state over all CAs                        |
+| `/var/lib/ssh-casign/ca/<name>/`                    | the command          | per CA: keys, KRL, trust pin, status, schedule      |
+| `/run/ssh-casign/last-check`                        | the command          | touched by every run, also when nothing was due     |
+| `/run/systemd/system/ssh-casign-sync-dynamic.timer` | the command          | a timer at the interval the CAs need (systemd)      |
 
 The drop-in never changes:
 
 ```text
-# /etc/ssh/sshd_config.d/ssh-casign.conf
+# /etc/ssh/sshd_config.d/10-ssh-casign.conf
 TrustedUserCAKeys /var/lib/ssh-casign/user-ca.pub
 RevokedKeys /var/lib/ssh-casign/revoked.krl
 ```
+
+For each keyword `sshd` uses the **first** value it reads, and the usual main
+`sshd_config` includes `sshd_config.d/*.conf` at its top, in name order. A drop-in with
+an earlier name that also sets `TrustedUserCAKeys` or `RevokedKeys` silently wins over
+this one, and so does any line before the `Include` (tested). Hence the low number in
+the name. The command checks the effective values with `sshd -T` on every full run and
+sets the `sshd-config-mismatch` condition when they don't point at its files.
 
 `sshd` reads both files on every connection, so it needs no reload. It follows
 symlinks, and logs the path it was given: links such as
@@ -120,15 +129,65 @@ revocation = "none"
   revocation policy comes from the signed trust statement, and an unsigned one could be
   downgraded on the way.
 - Static CAs (`public_keys`, no `url`) are configured here, and not with a line of
-  their own in `sshd_config`, because `sshd` reads only one `TrustedUserCAKeys` file:
-  a second `TrustedUserCAKeys` line is ignored (the first value wins), and one in a
-  `Match` block replaces it for the connections that match. Neither adds to it. The command owns that file, so a CA that must be trusted next to the
-  fetched ones has to come through this configuration. It then gets a name, a status
+  their own in `sshd_config`, because `sshd` reads only one `TrustedUserCAKeys` file
+  (tested): a second line is ignored, also from an included file (the first value
+  wins); two files on one line are a configuration error that stops `sshd`; and a line
+  in a `Match` block replaces the file for the connections that match. None of them adds
+  to it. The command owns that file, so a CA that must be trusted next to the fetched
+  ones has to come through this configuration. It then gets a name, a status
   and `disabled = true` like the others.
 - Removing a CA from the configuration removes its keys from `user-ca.pub` on the next
   run, and its directory under `ca/`.
 - An invalid configuration changes nothing: the command logs the error, sets the
   `config-invalid` condition, exits non-zero and leaves every file as it was.
+
+### Fragments
+
+Parts of the configuration often come from elsewhere: a package or image that ships the
+company's CA, a provisioning tool that adds one, the local administrator who changes a
+policy. Each can own a file of its own instead of editing one shared file. Fragments
+live in two directories, as with systemd's `sysctl.d` and `tmpfiles.d`:
+
+| Directory                | For                                                      |
+|--------------------------|----------------------------------------------------------|
+| `/usr/lib/ssh-casign.d/` | packages and images: read-only on an immutable root      |
+| `/etc/ssh/ssh-casign.d/` | the administrator, configuration management, other tools |
+
+```toml
+# /usr/lib/ssh-casign.d/50-corp.toml        (from a package or the image)
+[ca.corp]
+url = "https://ssh-ca.example.com/"
+expect = ["SHA256:aaa...", "SHA256:bbb..."]
+
+# /etc/ssh/ssh-casign.d/90-local.toml       (the local administrator)
+[ca.corp]
+revocation = "fail-closed"
+max_age = "12h"
+```
+
+- The main file `/etc/ssh/ssh-casign.toml` is read first, then the fragments of both
+  directories together, in name order. The main file may be absent.
+- A fragment in `/etc` with the **same name** as one in `/usr/lib` replaces it. A
+  same-named empty file, or a link to `/dev/null`, switches it off:
+  `ln -s /dev/null /etc/ssh/ssh-casign.d/50-corp.toml`.
+- Only `*.toml` files count, so `.dpkg-dist`, `.rpmnew` and editor backups are ignored.
+- A CA is **defined** (`url` with `expect`, or `public_keys`) in exactly one file. A CA
+  defined twice is an error, so two sources can't quietly fight over one CA. A
+  same-named file in `/etc` replaces the one in `/usr/lib`, so it may define the CA
+  anew.
+- Other files may set its **settings** (`revocation`, `max_age`, `refresh`, `disabled`,
+  `follow_service`); a later file wins per setting, as with systemd drop-ins. The same
+  holds for `[schedule]`. Settings for a CA that no file defines are an error.
+- `ssh-casign-client status` and `sync --check-config` name the file each effective
+  value comes from, for example `max_age 12h (/etc/ssh/ssh-casign.d/90-local.toml)`,
+  and the fragments that were replaced or switched off.
+- One invalid fragment makes the whole configuration invalid: nothing changes, and the
+  error names the file. A partial configuration could drop a CA or loosen a policy.
+
+A package that puts its fragment in `/usr/lib` can replace it on every update. In
+`/etc` it would be a conffile: once the administrator changes it, every update asks
+what to do, or leaves a `.dpkg-dist` or `.rpmnew` next to it. With `/usr/lib` the
+administrator changes things with a fragment of their own instead.
 
 Revocation policies
 -------------------
@@ -367,7 +426,9 @@ There are three ways to divide the work.
 | File                                                 | Dynamic, pinned         | Static                            |
 |------------------------------------------------------|-------------------------|-----------------------------------|
 | `/etc/ssh/ssh-casign.toml`                           | configuration mgmt      | absent                            |
-| `/etc/ssh/sshd_config.d/ssh-casign.conf`             | package, or config mgmt | configuration mgmt                |
+| `/etc/ssh/ssh-casign.d/<name>.toml`                  | whoever adds that part  | absent                            |
+| `/usr/lib/ssh-casign.d/<name>.toml`                  | package or image        | absent                            |
+| `/etc/ssh/sshd_config.d/10-ssh-casign.conf`          | package, or config mgmt | configuration mgmt                |
 | `/var/lib/ssh-casign/user-ca.pub`                    | the command             | configuration mgmt                |
 | `/var/lib/ssh-casign/revoked.krl`                    | the command             | configuration mgmt (may be empty) |
 | `/var/lib/ssh-casign/ca/`, `status`                  | the command             | absent                            |
@@ -382,13 +443,14 @@ may point the drop-in at files under `/etc/ssh/` instead, as long as both files 
 
 ### Dynamic
 
-Configuration management writes `/etc/ssh/ssh-casign.toml` with the CAs and their
-`expect` fingerprints, and enables the timer (or installs the cron job). Everything
+Configuration management writes `/etc/ssh/ssh-casign.toml`, or a fragment of its own
+in `ssh-casign.d/`, with the CAs and their `expect` fingerprints, and enables the timer (or installs the cron job). Everything
 else follows from the service.
 
 - Check the configuration before putting it in place, as with `sshd -t`:
-  `ssh-casign-client sync --check-config <file>` reads it without network or state.
-  In Ansible: `validate: ssh-casign-client sync --check-config %s`.
+  `ssh-casign-client sync --check-config <file> [--as <path>]` checks the whole
+  configuration as it would be with that file at `<path>`, without network or state.
+  In Ansible: `validate: ssh-casign-client sync --check-config %s --as <dest>`.
 - After a change, a handler can run `ssh-casign-client sync --now`; otherwise the next
   run picks it up, since a changed configuration makes every CA due.
 
@@ -475,6 +537,7 @@ error krl-outdated 2026-12-26T08:12:03Z last fresh KRL is 24h12m old, max_age 24
 | `disabled-by-admin`     | warning  | `disabled = true` in the configuration                       |
 | `runs-late`             | warning  | runs are further apart than needed or expected               |
 | `config-invalid`        | error    | in the top-level file only                                   |
+| `sshd-config-mismatch`  | error    | in the top-level file only: `sshd -T` shows other files      |
 | `lock-held`             | error    | in the top-level file only: a run has held the lock too long |
 
 - One file with a severity column, not separate files for errors and warnings: it is
@@ -533,8 +596,9 @@ Work needed
 - Service: sign the KRL with a time (`ssh-casign-krl-v2`); add `revocation` to the
   trust statement and its configuration.
 - Core: a KRL parser, to merge KRLs.
-- Client: `sync` (with `--check-config` and `--lock=wait`), `status` with CA names and
-  the source of each setting, and optionally `principals`.
+- Client: `sync` (with `--check-config` and `--lock=wait`, fragments from `/usr/lib`
+  and `/etc`, the `sshd -T` check), `status` with CA names and the source of each
+  setting, and optionally `principals`.
 - Packaging: the drop-in, the timer and service units, the `tmpfiles.d` entry, a cron
   example.
 
@@ -567,6 +631,15 @@ trial:
 
 An empty `RevokedKeys` file let a plain key log in; the same file with that key in it
 refused it (`revoked by file …`).
+
+`TrustedUserCAKeys`, with two test CAs A and B and a certificate from each:
+
+| Configuration                             | `sshd -T`                                              | A         | B         |
+|-------------------------------------------|--------------------------------------------------------|-----------|-----------|
+| two lines: A, then B                      | A                                                      | logged in | refused   |
+| A and B on one line                       | `sshd` doesn't start: "extra arguments at end of line" | –         | –         |
+| A, and `Match User tester` with B         | B for tester, A for others                             | refused   | logged in |
+| `Include` with B, then A in the main file | B                                                      | refused   | logged in |
 
 And with systemd 257 (Debian 13) in a container:
 
