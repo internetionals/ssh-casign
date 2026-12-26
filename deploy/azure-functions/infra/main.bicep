@@ -39,7 +39,7 @@ param keyVaultSoftDeleteDays int = 7
 @description('Purge protection on the vault. It cannot be turned off again; leave it off for a trial.')
 param keyVaultPurgeProtection bool = false
 
-@description('Days an entry of the issuance index (issued/) is kept. It must outlive the longest certificate validity.')
+@description('Days an entry of the issuance index (issued/) is kept, counted from issuance, whether its certificate is still valid or not. At least the longest max_validity in config.toml plus 7 days: an entry deleted earlier is no longer found by certificates and revoke --all/--where, and its owner can no longer revoke it by serial. deploy.sh checks this.')
 @minValue(1)
 param issuedRetentionDays int = 90
 

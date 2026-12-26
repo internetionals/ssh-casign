@@ -42,18 +42,18 @@ In the tenant, `entra-app.sh` creates:
 
 In the resource group, `main.bicep` creates (names end in a hash of the resource group):
 
-| Resource                    | Name               | Purpose                                       |
-|-----------------------------|--------------------|-----------------------------------------------|
-| Storage account             | `sshcasign<hash>`  | Functions host, the code package, the store   |
-| ├ container `app-package`   |                    | the deployed zip (Flex Consumption)           |
-| └ container `ssh-casign`    |                    | `revocations.json`, `issued/` (90 days)       |
-| Key Vault (RBAC, Standard)  | `sshcasign-<hash>` | the CA keys                                   |
-| ├ key `ssh-ca-ec`           |                    | EC P-256: `ecdsa-sha2-nistp256` certificates  |
-| └ key `ssh-ca-rsa`          |                    | RSA 3072: `rsa-sha2-512/256` certificates     |
-| Flex Consumption plan (FC1) | `…-plan`           | Linux, scales to zero                         |
-| Function app                | `sshcasign-<hash>` | the service, system-assigned managed identity |
-| Log Analytics workspace     | `…-logs`           | service log and audit records (30 days)       |
-| Application Insights        | `…-insights`       | on the workspace, local auth off              |
+| Resource                    | Name               | Purpose                                             |
+|-----------------------------|--------------------|-----------------------------------------------------|
+| Storage account             | `sshcasign<hash>`  | Functions host, the code package, the store         |
+| ├ container `app-package`   |                    | the deployed zip (Flex Consumption)                 |
+| └ container `ssh-casign`    |                    | `revocations.json`, `issued/` (90 days, see Step 2) |
+| Key Vault (RBAC, Standard)  | `sshcasign-<hash>` | the CA keys                                         |
+| ├ key `ssh-ca-ec`           |                    | EC P-256: `ecdsa-sha2-nistp256` certificates        |
+| └ key `ssh-ca-rsa`          |                    | RSA 3072: `rsa-sha2-512/256` certificates           |
+| Flex Consumption plan (FC1) | `…-plan`           | Linux, scales to zero                               |
+| Function app                | `sshcasign-<hash>` | the service, system-assigned managed identity       |
+| Log Analytics workspace     | `…-logs`           | service log and audit records (30 days)             |
+| Application Insights        | `…-insights`       | on the workspace, local auth off                    |
 
 The function app's identity gets exactly these roles:
 
@@ -134,27 +134,30 @@ deploy/azure-functions/infra/deploy.sh
 
 Settings, all optional:
 
-| Variable         | Default            | Meaning                                                  |
-|------------------|--------------------|----------------------------------------------------------|
-| `RESOURCE_GROUP` | `ssh-casign-trial` | created if it doesn't exist                              |
-| `LOCATION`       | `northeurope`      | Azure region of the resources                            |
-| `RELEASE`        | `v0.3.0`           | published binary to deploy; `source` builds this tree    |
-| `CLIENT_ID`      | (create one)       | use an existing app registration instead                 |
-| `APP_NAME`       | `ssh-casign`       | display name of the app registration                     |
-| `ADOPT`          |                    | `yes`: take over an existing, untagged registration      |
-| `KEY_ADMIN`      | you                | object ID for Key Vault Crypto Officer; `none`: nobody   |
-| `PARAMS`         |                    | extra `main.bicep` parameters, e.g. `serverId=azure-weu` |
+| Variable          | Default            | Meaning                                                  |
+|-------------------|--------------------|----------------------------------------------------------|
+| `RESOURCE_GROUP`  | `ssh-casign-trial` | created if it doesn't exist                              |
+| `LOCATION`        | `northeurope`      | Azure region of the resources                            |
+| `RELEASE`         | `v0.3.0`           | published binary to deploy; `source` builds this tree    |
+| `CLIENT_ID`       | (create one)       | use an existing app registration instead                 |
+| `APP_NAME`        | `ssh-casign`       | display name of the app registration                     |
+| `ADOPT`           |                    | `yes`: take over an existing, untagged registration      |
+| `KEY_ADMIN`       | you                | object ID for Key Vault Crypto Officer; `none`: nobody   |
+| `PARAMS`          |                    | extra `main.bicep` parameters, e.g. `serverId=azure-weu` |
+| `CHECK_RETENTION` |                    | `no`: skip the retention check (below)                   |
 
 The script:
 
-1. runs `entra-app.sh`, which creates or updates the app registration and prints its
+1. checks that the issuance index outlives every certificate (see "Keeping the
+   issuance index long enough" below);
+2. runs `entra-app.sh`, which creates or updates the app registration and prints its
    client ID;
-2. creates the resource group and deploys `main.bicep`, with `config.toml` as the
+3. creates the resource group and deploys `main.bicep`, with `config.toml` as the
    app setting `SSH_CASIGN_CONFIG_TOML`;
-3. downloads the v0.3.0 service binary from code.i10s.nl, checks it against the
+4. downloads the v0.3.0 service binary from code.i10s.nl, checks it against the
    release's `SHA256SUMS`, and packages it with `../build.sh`;
-4. deploys the zip with `az functionapp deployment source config-zip`;
-5. waits until `/readyz` reports ready: the IdP is reachable, both Key Vault keys
+5. deploys the zip with `az functionapp deployment source config-zip`;
+6. waits until `/readyz` reports ready: the IdP is reachable, both Key Vault keys
    sign, and the store answers. New role assignments can take a few minutes to
    apply, so the first attempts may fail.
 
@@ -169,6 +172,25 @@ curl -s $URL/readyz | jq
 
 Run `deploy.sh` again after changing `config.toml` or the parameters: it updates
 everything in place and keeps the CA keys.
+
+### Keeping the issuance index long enough
+
+The storage lifecycle rule deletes entries under `issued/` after `issuedRetentionDays`
+(default 90), counted from issuance, whether the certificate is still valid or not.
+An entry deleted too early can't be found any more: `certificates`, `revoke --all` and
+`revoke --where` miss that certificate, and its owner can no longer revoke it by
+serial. The service itself only removes entries a week after they expire.
+
+So `issuedRetentionDays` must be at least the longest `max_validity` in `config.toml`
+plus 7 days, and every profile needs a `max_validity`. The trial's profiles (8 hours
+at most) are far within that. For longer certificates, for example a year:
+
+```sh
+PARAMS="issuedRetentionDays=373" ./deploy.sh
+```
+
+`deploy.sh` checks this before it deploys, and stops with the value it needs. The
+check reads `config.toml` with Python 3.11 or newer; `CHECK_RETENTION=no` skips it.
 
 During the code deployment the Azure CLI warns "Invalid version 1.0 for runtime custom
 for function apps on the Flex Consumption plan. Supported versions for runtime custom
@@ -410,6 +432,8 @@ Troubleshooting
 | "ssh-agent refused the key and certificate"       | the agent accepts no keys (Secretive, 1Password): see Step 5           |
 | revoked certificate still logs in                 | KRL not yet everywhere: see Step 8; run `krl` again                    |
 | 403 "no profile matched"                          | token has no `roles` claim: role assigned after sign-in? `logout`      |
+| deploy: "issuedRetentionDays is …, but profile …" | certificates outlive the index: raise `issuedRetentionDays` (Step 2)   |
+| deploy: "no max_validity in profile(s) …"         | unbounded certificates: set `max_validity` in `config.toml`            |
 | `src=127.0.0.1` in the audit log                  | Flex sends no `X-Forwarded-For`: a finding; report it                  |
 
 ### An existing registration

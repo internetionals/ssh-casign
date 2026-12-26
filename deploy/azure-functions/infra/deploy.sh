@@ -12,6 +12,8 @@
 #          KEY_ADMIN       object ID that gets Key Vault Crypto Officer on the
 #                          vault (default: you, if signed in as a user; "none": nobody)
 #          PARAMS          extra main.bicep parameters, e.g. "maximumInstanceCount=20"
+#          CHECK_RETENTION "no": skip the check that issuedRetentionDays outlives
+#                          every profile's max_validity (it needs Python 3.11+)
 #
 # Safe to run again: the app registration and resources are updated in place,
 # existing CA keys are kept, and the code is deployed again.
@@ -22,6 +24,54 @@ LOCATION="${LOCATION:-northeurope}"
 RELEASE="${RELEASE:-v0.3.0}"
 
 step() { printf '\n==> %s\n' "$*" >&2; }
+
+# The storage lifecycle rule deletes issued/ entries issuedRetentionDays after
+# they were written, valid or not. An entry deleted before its certificate
+# expires can't be found any more: not by `certificates`, `revoke --all` or
+# `revoke --where`, and its owner can't revoke it by serial. So every profile
+# needs a max_validity, and the retention must outlast the longest one plus
+# the week the service itself keeps expired entries.
+if [ "${CHECK_RETENTION:-}" != no ]; then
+  step "Retention of the issuance index"
+  python3 - "$HERE/config.toml" "${PARAMS:-}" <<'PYEND' || exit 1
+import sys
+try:
+    import tomllib
+except ImportError:
+    sys.exit("needs Python 3.11 or newer (tomllib); CHECK_RETENTION=no skips this check")
+
+config_file, params = sys.argv[1], sys.argv[2].split()
+days = 90  # main.bicep's default
+for param in params:
+    name, _, value = param.partition("=")
+    if name == "issuedRetentionDays":
+        days = int(value)
+with open(config_file, "rb") as f:
+    profiles = tomllib.load(f).get("profiles", {})
+
+settings = [(p.get("name") or f"{p['claim']}={p['value']}", p["settings"])
+            for p in profiles.get("map", [])]
+if "default" in profiles:
+    settings.append(("default", profiles["default"]))
+
+DAY, MARGIN = 86400, 7 * 86400
+unbounded = [name for name, s in settings if "max_validity" not in s]
+if unbounded:
+    sys.exit("config.toml: no max_validity in profile(s) " + ", ".join(unbounded)
+             + ": their certificates can be valid for any length of time, longer than the"
+             + " issuance index keeps them (issuedRetentionDays). Set max_validity.")
+if settings:
+    name, longest = max(((n, s["max_validity"]) for n, s in settings), key=lambda x: x[1])
+    needed = -(-(longest + MARGIN) // DAY)
+    if days < needed:
+        sys.exit(f"issuedRetentionDays is {days}, but profile {name} has max_validity "
+                 f"{longest}s ({longest / DAY:g} days): index entries of valid certificates would"
+                 f" be deleted. Set PARAMS=\"issuedRetentionDays={needed}\" or more"
+                 " (max_validity plus the service's 7 days).")
+    print(f"issuedRetentionDays {days}: enough for max_validity {longest}s (profile {name})",
+          file=sys.stderr)
+PYEND
+fi
 
 step "Entra ID app registration"
 CLIENT_ID="${CLIENT_ID:-$("$HERE/entra-app.sh")}"
