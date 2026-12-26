@@ -32,16 +32,23 @@ Example profiles
 
 The policies cover these uses. They can all be on one server at once, as separate CAs.
 
-| Profile     | Certificate life     | Revocation                                                        |
-|-------------|----------------------|-------------------------------------------------------------------|
-| Short       | ≤ 1 hour             | none; set up by config management, no network needed              |
-| Workday     | ≤ 24 h (mostly 12 h) | fail open; refresh every 10 min                                   |
-| Token       | ≤ 1 year             | fail closed; the CA stops working after 1 day without a fresh KRL |
-| Break glass | ≤ 1.5 years          | fail open, or plain `authorized_keys` from config management      |
+| Profile     | Certificate life     | Revocation                                                         |
+|-------------|----------------------|--------------------------------------------------------------------|
+| Short       | ≤ 1 hour             | none; set up by config management, no network needed               |
+| Workday     | ≤ 24 h (mostly 12 h) | fail open; refresh every 10 min                                    |
+| Token       | ≤ 1 year             | fail closed; the CA stops working after 1 day without a fresh KRL  |
+| Break glass | ≤ 1.5 years          | plain `authorized_keys` from config management, outside ssh-casign |
 
 Short-lived certificates need no revocation: they expire before a revocation would
 arrive. Such a CA can be set up entirely by config management on an isolated server,
 without this command, or as a static CA in its configuration (below).
+
+Break glass has to work when the normal way in is broken, so it should depend on as
+little as possible. A plain key in `authorized_keys`, kept by configuration management,
+depends on nothing of ssh-casign: not on the command, not on `user-ca.pub`, not on the
+`sshd_config` drop-in, and not on a CA to sign a certificate when it is needed. That is
+the recommended way. A break-glass CA with fail open is possible, but it shares those
+dependencies with every other CA.
 
 Files
 -----
@@ -98,10 +105,10 @@ expect = ["SHA256:aaa...", "SHA256:bbb..."]  # trust pin on the first run (trust
 # max_age = "1d"                           # fail-closed: how old the last fresh KRL may get
 # refresh = "10m"                          # how often to fetch
 # disabled = true                          # refuse this CA's certificates, by the KRL
-# follow_service = false                  # require the values above locally; ignore the service's
+# follow_service = false                   # require the values above locally; ignore the service's
 
-[ca.breakglass]                            # static: no service, nothing fetched
-public_keys = ["ecdsa-sha2-nistp256 AAAA... breakglass"]
+[ca.isolated]                              # static: no service, nothing fetched
+public_keys = ["ecdsa-sha2-nistp256 AAAA... isolated"]
 revocation = "none"
 
 [schedule]
@@ -112,6 +119,12 @@ revocation = "none"
 - A CA with a `url` needs a trust pin (`expect`, or `tofu = true` deliberately): its
   revocation policy comes from the signed trust statement, and an unsigned one could be
   downgraded on the way.
+- Static CAs (`public_keys`, no `url`) are configured here, and not with a line of
+  their own in `sshd_config`, because `sshd` reads only one `TrustedUserCAKeys` file:
+  a second `TrustedUserCAKeys` line is ignored (the first value wins), and one in a
+  `Match` block replaces it for the connections that match. Neither adds to it. The command owns that file, so a CA that must be trusted next to the
+  fetched ones has to come through this configuration. It then gets a name, a status
+  and `disabled = true` like the others.
 - Removing a CA from the configuration removes its keys from `user-ca.pub` on the next
   run, and its directory under `ca/`.
 - An invalid configuration changes nothing: the command logs the error, sets the
